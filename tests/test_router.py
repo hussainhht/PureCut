@@ -28,7 +28,7 @@ def test_registry_has_unique_skills_and_ordered_dependencies():
     doc = registry.load_registry()
     names = [s["name"] for s in doc["skills"]]
     assert len(set(names)) == len(names)
-    assert {"purecut", "purecut-render", "purecut-language", "purecut-visual", "purecut-verify"} <= set(names)
+    assert {"purecut", "purecut-render", "purecut-language", "purecut-visual", "purecut-verify", "purecut-scenes", "purecut-violence", "purecut-story"} <= set(names)
     seen = set()
     for step in doc["pipeline"]:
         assert step["skill"] in names
@@ -90,20 +90,24 @@ def test_force_install_protects_unrelated_folder(bundle, tmp_path):
         registry.install(project, ("unknown",))
 
 
-ALL = {"language", "visual", "review", "render", "verify"}
+ALL = {"language", "visual", "story", "review", "render", "verify"}
+WORDS = ALL - {"visual", "story"}
 
 
 @pytest.mark.parametrize("prompt,wanted", [
     ("Make this movie family friendly", ALL),
     ("نظف الفيلم للعائلة", ALL),
-    ("Just beep bad words for kids", ALL - {"visual"}),
-    ("كتم الشتائم فقط", ALL - {"visual"}),
+    ("Just beep bad words for kids", WORDS),
+    ("كتم الشتائم فقط", WORDS),
     ("Blur kissing and gore", ALL),  # R6 is mandatory: an edited film never keeps its profanity
     ("تمويه مشاهد الدم فقط", ALL),
     ("تقدم الفيلم خطوة إلى الأمام", ALL),
     ("Review the findings", {"review"}),
     ("راجع القرارات", {"review"}),
     ("Export the video", {"render"}),
+    ("Write a summary card", {"story"}),
+    ("Compare both versions side by side", {"studio"}),
+    ("إزالة العنف", ALL),
     ("تحقق من النتيجة", {"verify"}),
 ])
 def test_route_in_both_languages(tmp_path, prompt, wanted):
@@ -120,7 +124,7 @@ def test_route_in_both_languages(tmp_path, prompt, wanted):
     for step in steps:
         assert step["skill"] in names and set(step["after"]) <= seen
         seen.add(step["step"])
-        if step["step"] != "check":
+        if step["step"] not in ("check", "studio"):
             assert f'"{video}"' in step["command"] and "VIDEO" not in step["command"]
     analyze = next(s["command"] for s in steps if s["step"] == "analyze")
     assert "--no-speech" not in analyze

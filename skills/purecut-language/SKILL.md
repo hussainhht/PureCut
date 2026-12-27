@@ -4,7 +4,7 @@ description: Find and judge profanity in the speech and subtitles of a video for
 license: Apache-2.0
 compatibility: Needs the purecut command. A text-only agent is enough.
 metadata:
-  version: "0.1.0"
+  version: "0.2.0"
 ---
 
 # Reviewing language

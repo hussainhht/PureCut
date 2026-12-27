@@ -4,7 +4,7 @@ description: Settle open decisions in a PureCut edit list and create the edited 
 license: Apache-2.0
 compatibility: Needs the purecut command and FFmpeg 6 or newer with libx264 and libass. FilmCraft 0.21 or newer is optional.
 metadata:
-  version: "0.1.0"
+  version: "0.2.0"
 ---
 
 # Deciding and rendering

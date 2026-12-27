@@ -251,3 +251,14 @@ def test_open_decisions_are_named_even_when_every_check_passes(movie, tmp_path, 
     assert "1 decision(s) still need review: d0007." in capsys.readouterr().out
     answer["unresolved"] = []
     call("verify", movie, "-o", movie, *OFFLINE, code=0)
+
+
+def test_only_long_commands_step_back_and_only_as_a_program(monkeypatch, tmp_path):
+    asked = []
+    monkeypatch.setattr(cli, "_long_work", lambda: asked.append(sys.argv[1]))
+    for command in ("models", "verify"):
+        monkeypatch.setattr(sys, "argv", ["purecut", command, *([str(tmp_path / "none.mp4")] if command == "verify" else [])])
+        cli.main()
+    assert asked == ["verify"]
+    cli.main(["verify", str(tmp_path / "none.mp4")])  # called from another program: its priority is its own business
+    assert asked == ["verify"]

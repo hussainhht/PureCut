@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import subprocess
 import sys
 import time
 from dataclasses import asdict, is_dataclass
@@ -12,6 +13,7 @@ from pathlib import Path
 
 from . import __version__, report
 from .core import edl as edlmod
+from .core.jobs import record_render
 from .core import models
 from .core.errors import PureCutError, UsageError
 from .core.policy import Policy, load_policy
@@ -159,6 +161,30 @@ def plan(a, out: Out) -> int:
     return out.done({"edl": str(path), "summary": report.summary(edl), "coverage": edl["coverage"]}, _plan_text(edl, path) + note, code)
 
 
+def story_cmd(a, out: Out) -> int:
+    from .core.lexicon import get_lexicon
+    from .pipeline import write_story
+
+    info, ws = _open(a)
+    path = _edl_path(a, ws)
+    a.signals, a.fresh, a.no_speech = None, False, False
+    silent = Out(False, out.quiet)
+    silent.done = lambda data, text="", code=OK: code
+    if not path.is_file():
+        plan(a, silent)
+    policy = _policy(a)
+    result = write_story(ws, policy, _load(a, ws), out.progress)
+    plan(a, silent)
+    mask = get_lexicon(policy.languages).mask
+    rows = [("REMOVED", "CARD")] + [
+        (f"{report.clock(c['start'])}-{report.clock(c['end'])}", mask(c["text"])[0] if "text" in c else f"none: {c['none']}") for c in result["cards"]
+    ] + [(f"{report.clock(o['start'])}-{report.clock(o['end'])}", f"OPEN: {o['reason']}") for o in result["open"]]  # fmt: skip
+    text = _table(rows) if len(rows) > 1 else "No removed scene lost dialogue that still needs a card."
+    if result["open"]:
+        text += "\n\nOpen scenes: write a card yourself (skills/purecut-story) or leave them without one."
+    return out.done({**result, "edl": str(path)}, text, REVIEW if result["open"] else OK)
+
+
 def _carry_over(path: Path, new: dict) -> int:
     """Human and agent rulings survive a new plan when the finding is still the same one."""
     if not path.is_file():
@@ -280,9 +306,10 @@ def render(a, out: Out) -> int:
     target = Path(a.output) if a.output else default_output(info)
     if target.exists() and not a.overwrite:
         raise UsageError(f"{target} already exists", hint="Choose another name with -o, or add --overwrite")
-    result, _ = render_edl(info, ws, policy, edl, target, _render_options(a), out.progress)
+    result, done = render_edl(info, ws, policy, edl, target, _render_options(a), out.progress)
     record = {"output": str(result.output), "sidecars": [str(p) for p in result.sidecars], "video": result.video_mode, "audio": result.audio_mode, "notes": result.notes}
     write_json(ws.path("render.json"), {**record, "edl": str(_edl_path(a, ws))})
+    record_render(ws, edl, done, record)
     text = [f"{result.output}  (video {result.video_mode}, audio {', '.join(sorted(set(result.audio_mode.values()))) or 'none'})"]
     text += [f"  subtitles: {p}" for p in result.sidecars] + [f"  note: {n}" for n in result.notes]
     if data["needs_review"]:
@@ -300,7 +327,7 @@ def verify(a, out: Out) -> int:
     if not target:
         raise UsageError("Which file should be checked?", hint="purecut verify VIDEO -o EDITED")
     suite, asr = _detectors(a)
-    result = check(info, ws, policy, edl, target, suite=suite, asr=asr, rate=a.fps, full_decode=not a.quick, progress=out.progress)
+    result = check(info, ws, policy, edl, target, suite=suite, asr=asr, rate=a.fps, full_decode=not a.quick, fresh=a.fresh, progress=out.progress)
     path = ws.path("report.md")
     path.write_text(report.markdown(edl, policy, result, record or None), encoding="utf-8")
     rows = [(c["status"], c["check"], c["detail"]) for c in result["checks"]]
@@ -320,7 +347,7 @@ def _verdict(result: dict) -> str:
 
 def edit(a, out: Out) -> int:
     """analyze + plan + render + verify, repeating the last three once when the second look finds more."""
-    from .pipeline import default_output
+    from .pipeline import default_output, write_story
 
     a.output = a.output or str(default_output(_open(a)[0]))
     if Path(a.output).exists() and not a.overwrite:
@@ -334,6 +361,8 @@ def edit(a, out: Out) -> int:
     _, ws = _open(a)
     for turn in range(2):
         code = plan(a, silent)
+        if write_story(ws, _policy(a), _load(a, ws), out.progress)["cards"]:
+            code = plan(a, silent)
         if code == REVIEW and not a.yes:
             edl = _load(a, ws)
             return out.done({"stage": "review", "open": edlmod.unresolved(edl), "edl": str(_edl_path(a, ws))},
@@ -348,6 +377,13 @@ def edit(a, out: Out) -> int:
     result = read_json(ws.path("verify.json"))
     text = f"{a.output}\n{_verdict(result)}\nReport: {ws.path('report.md')}"
     return out.done({"output": a.output, "verify": result, "report": str(ws.path("report.md"))}, text, code)
+
+
+def studio(a, out: Out) -> int:
+    from .studio.server import run
+
+    folders = [Path(f) for f in a.workdir] if isinstance(a.workdir, list) else [Path(a.workdir)] if a.workdir else [Path(".")]
+    return run(folders, a.job, a.port, not a.no_browser)
 
 
 def clean(a, out: Out) -> int:
@@ -504,6 +540,7 @@ def parser(as_json: bool = False) -> argparse.ArgumentParser:
     c.add_argument("--fresh", action="store_true", help="forget earlier review decisions")
     c.add_argument("--no-speech", action="store_true", help="do not listen again for words that only the subtitles contain")
     censor(c)
+    censor(add("story", story_cmd, "Write short English cards for dialogue that is lost with removed scenes. Local models only", edl=True))
     c = add("packet", packet, "Contact sheets and instructions for a reviewer who can see", edl=True)
     c.add_argument("--every", type=float, default=10.0, help="seconds between overview pictures (default 10)")
     c.add_argument("--findings-only", action="store_true")
@@ -530,10 +567,15 @@ def parser(as_json: bool = False) -> argparse.ArgumentParser:
     detectors(c)
     c.add_argument("-o", "--output", help="the edited video (default: the last one rendered)")
     c.add_argument("--quick", action="store_true", help="do not decode the whole file")
+    c.add_argument("--fresh", action="store_true", help="score every picture again, also those that are the same as in the original (much slower)")
     c = add("edit", edit, "analyze, plan, render and verify in one go")
     analysis(c), rendering(c), censor(c)
     c.add_argument("--yes", action="store_true", help="do not stop for review; open questions are listed in the report")
     c.set_defaults(quick=False)
+    c = add("studio", studio, "Compare the original and the edited video side by side in the browser, and collect feedback. Local only", video=False)
+    c.add_argument("--job", help="open this job (the id is in the job list of the page)")
+    c.add_argument("--port", type=int, default=8765)
+    c.add_argument("--no-browser", action="store_true", help="only print the address")
     c = add("clean", clean, "Delete temporary files. The edit list and reports are kept")
     c.add_argument("--all", action="store_true", help="delete everything PureCut stored for this video")
     c = add("export", export_cmd, "Write the edit list for players: Kodi/MPlayer EDL or MCF", edl=True)
@@ -561,6 +603,27 @@ def parser(as_json: bool = False) -> argparse.ArgumentParser:
     return p
 
 
+def _long_work() -> None:
+    """For work that can take an hour or more: it must not make the computer sluggish, and the computer must not fall asleep over it.
+
+    Below normal priority, also for the ffmpeg processes started later. Both end with this process. A closed lid still counts.
+    """
+    try:
+        if sys.platform == "win32":
+            import ctypes
+
+            kernel = ctypes.windll.kernel32
+            kernel.GetCurrentProcess.restype = ctypes.c_void_p
+            kernel.SetPriorityClass(ctypes.c_void_p(kernel.GetCurrentProcess()), 0x4000)  # BELOW_NORMAL_PRIORITY_CLASS
+            kernel.SetThreadExecutionState(ctypes.c_uint(0x80000001))  # ES_CONTINUOUS | ES_SYSTEM_REQUIRED, for as long as this thread lives
+        else:
+            os.nice(5)
+        if sys.platform == "darwin":
+            subprocess.Popen(["caffeinate", "-i", "-w", str(os.getpid())])
+    except (OSError, AttributeError):
+        pass  # only a courtesy
+
+
 def main(argv: list[str] | None = None) -> int:
     for stream in (sys.stdout, sys.stderr):
         if hasattr(stream, "reconfigure"):
@@ -571,6 +634,8 @@ def main(argv: list[str] | None = None) -> int:
     try:
         try:
             a = parser(as_json).parse_args(argv)
+            if program and a.run in (analyze, plan, render, verify, edit, story_cmd):
+                _long_work()
             return a.run(a, Out(a.json, a.quiet))
         except OSError as e:  # disk full, no permission, file in use
             raise PureCutError(f"{type(e).__name__}: {e}") from e

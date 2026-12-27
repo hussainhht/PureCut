@@ -1,6 +1,6 @@
 {
   "version": "1.0",
-  "policy": "purecut-default 1.0.0 (src/purecut/policies). Every skill uses it through `purecut plan`; no skill edits content on its own rules.",
+  "policy": "purecut-default 1.1.0 (src/purecut/policies). Every skill uses it through `purecut plan`; no skill edits content on its own rules.",
   "rules": [
     "Load one skill at a time, when its step starts. Do not read all of them up front.",
     "Never change the original file. Never skip or weaken profanity filtering.",
@@ -13,7 +13,7 @@
     {
       "name": "purecut",
       "purpose": "Router and default workflow: turn 'clean this movie' into the right steps",
-      "source": "bundled (skills/purecut)", "version": "0.1.0", "license": "Apache-2.0",
+      "source": "bundled (skills/purecut)", "version": "0.2.0", "license": "Apache-2.0",
       "provides": ["always"], "dependencies": ["python>=3.11", "ffmpeg>=6"],
       "inputs": ["request", "video file"], "outputs": ["step plan"],
       "compatibility": ["Agent Skills spec", "any agent with a shell"]
@@ -21,15 +21,39 @@
     {
       "name": "purecut-visual",
       "purpose": "Find and locate sensitive pictures: nudity, sex, kissing, gore, background content",
-      "source": "bundled (skills/purecut-visual)", "version": "0.1.0", "license": "Apache-2.0",
-      "provides": ["visual", "review"], "dependencies": ["purecut[vision]", "models: nsfw-vit-tiny-384, clip-vit-b32, dfine-nano"],
+      "source": "bundled (skills/purecut-visual)", "version": "0.2.0", "license": "Apache-2.0",
+      "provides": ["visual", "review"], "dependencies": ["purecut[vision]", "models: nsfw-vit-tiny-384, nsfw-levels, clip-vit-b32, siglip2-b16, dfine-nano"],
       "inputs": ["video file"], "outputs": ["signals/visual.json", "review/ (contact sheets)", "answer.json"],
       "compatibility": ["Agent Skills spec", "review needs an agent with vision or a person"]
     },
     {
+      "name": "purecut-scenes",
+      "purpose": "Take explicit scenes out completely, choose between cutting and blurring nudity, check the edges of a cut",
+      "source": "bundled (skills/purecut-scenes)", "version": "0.2.0", "license": "Apache-2.0",
+      "provides": ["visual", "review"], "dependencies": ["purecut[vision]", "models: siglip2-b16, nsfw-levels, clip-vit-b32"],
+      "inputs": ["signals/visual.json", "edl.json"], "outputs": ["remove_segment decisions", "answer.json"],
+      "compatibility": ["Agent Skills spec", "doubtful scenes need an agent with vision or a person"]
+    },
+    {
+      "name": "purecut-violence",
+      "purpose": "Find and hide graphic violence and its aftermath, leave ordinary fights alone",
+      "source": "bundled (skills/purecut-violence)", "version": "0.2.0", "license": "Apache-2.0",
+      "provides": ["visual", "review"], "dependencies": ["purecut[vision]", "models: siglip2-b16, clip-vit-b32"],
+      "inputs": ["video file", "edl.json"], "outputs": ["answer.json"],
+      "compatibility": ["Agent Skills spec", "review needs an agent with vision or a person"]
+    },
+    {
+      "name": "purecut-story",
+      "purpose": "Keep the story understandable after a cut: short English cards from the dialogue that was lost, or no card",
+      "source": "bundled (skills/purecut-story)", "version": "0.2.0", "license": "Apache-2.0",
+      "provides": ["story"], "dependencies": ["a transcript or subtitles", "optional local language models"],
+      "inputs": ["edl.json", "transcript"], "outputs": ["signals/story.json"],
+      "compatibility": ["Agent Skills spec", "text-only agents are enough"]
+    },
+    {
       "name": "purecut-language",
       "purpose": "Find profanity in speech and subtitles, any dialect; judge context; extend the word list",
-      "source": "bundled (skills/purecut-language)", "version": "0.1.0", "license": "Apache-2.0",
+      "source": "bundled (skills/purecut-language)", "version": "0.2.0", "license": "Apache-2.0",
       "provides": ["language", "review"], "dependencies": ["purecut[speech]", "models: whisper-small, align-omniasr"],
       "inputs": ["video file", "subtitle files"], "outputs": ["signals/language.json", "transcript.txt"],
       "compatibility": ["Agent Skills spec", "text-only agents are enough"]
@@ -37,7 +61,7 @@
     {
       "name": "purecut-render",
       "purpose": "Review the edit decision list and make the new file with FFmpeg or FilmCraft",
-      "source": "bundled (skills/purecut-render)", "version": "0.1.0", "license": "Apache-2.0",
+      "source": "bundled (skills/purecut-render)", "version": "0.2.0", "license": "Apache-2.0",
       "provides": ["render", "review"], "dependencies": ["ffmpeg>=6 with libx264 and libass"],
       "inputs": ["edl.json"], "outputs": ["NAME.purecut.mp4 or .mkv"],
       "compatibility": ["Agent Skills spec"]
@@ -45,7 +69,7 @@
     {
       "name": "purecut-verify",
       "purpose": "Check the finished file, look and listen a second time, report honestly",
-      "source": "bundled (skills/purecut-verify)", "version": "0.1.0", "license": "Apache-2.0",
+      "source": "bundled (skills/purecut-verify)", "version": "0.2.0", "license": "Apache-2.0",
       "provides": ["verify"], "dependencies": ["the models used for analysis"],
       "inputs": ["edl.json", "edited video"], "outputs": ["verify.json", "report.md"],
       "compatibility": ["Agent Skills spec"]
@@ -83,12 +107,27 @@
       "fallback": "No vision? Ask a person to look at the sheets, or keep the findings as they are and tell the user they were not reviewed."
     },
     {
+      "id": "review-violence", "goal": "visual", "skill": "purecut-violence", "command": "purecut packet VIDEO --findings-only", "after": ["draft"],
+      "produces": "the same answer.json, completed for violence", "check": "purecut annotate VIDEO answer.json accepts it",
+      "fallback": "No vision? Keep the findings; what is uncertain stays hidden where a place is known, and is reported."
+    },
+    {
       "id": "review-words", "goal": "language", "skill": "purecut-language", "command": "purecut transcript VIDEO", "after": ["draft"],
       "produces": "answer.json with profanity_terms or signals", "check": "purecut annotate VIDEO answer.json accepts it",
       "fallback": "Without a transcript use subtitle files; tell the user that speech was not checked."
     },
     {
-      "id": "decide", "goal": "review", "skill": "purecut-render", "command": "purecut review VIDEO", "after": ["review-pictures", "review-words"],
+      "id": "scenes", "goal": "visual", "skill": "purecut-scenes", "command": "purecut plan VIDEO", "after": ["review-pictures", "review-violence", "review-words"],
+      "produces": "edl.json: whole explicit scenes as remove_segment", "check": "no explicit_sex decision is left as a blur without you knowing why",
+      "fallback": "A scene that cannot be confirmed stays hidden and muted; report it instead of cutting on a guess."
+    },
+    {
+      "id": "story", "goal": "story", "skill": "purecut-story", "command": "purecut story VIDEO", "after": ["scenes"],
+      "produces": "a card, or the reason for none, for every scene that lost dialogue", "check": "exit code 0; open scenes are listed",
+      "fallback": "Without the local models write the card yourself from the lines, or leave the scene without a card."
+    },
+    {
+      "id": "decide", "goal": "review", "skill": "purecut-render", "command": "purecut review VIDEO", "after": ["review-pictures", "review-violence", "review-words", "scenes", "story"],
       "produces": "edl.json without open questions", "check": "exit code 0",
       "fallback": "Leave a decision open and report it instead of guessing."
     },
@@ -101,6 +140,11 @@
       "id": "verify", "goal": "verify", "skill": "purecut-verify", "command": "purecut verify VIDEO", "after": ["render"],
       "produces": "verify.json, report.md", "check": "result pass; otherwise read the problems",
       "fallback": "New findings are stored: run plan, render and verify once more. After two rounds report what is left."
+    },
+    {
+      "id": "studio", "goal": "studio", "skill": "purecut-verify", "command": "purecut studio", "after": ["verify"],
+      "produces": "a page on this computer to compare original and copy, judge every edit and report what was missed", "check": "the address is printed",
+      "fallback": "Port in use: add --port. Reports from the page are stored in the working folder (feedback.json)."
     }
   ]
 }

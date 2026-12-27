@@ -14,10 +14,12 @@ from .registry import Found, discover, load_registry, skills_root
 GOALS = {
     # goal: words that ask for it (English, Arabic)
     "language": r"profan|swear|curs(e|ing)|bad words?|language|mute|beep|bleep|subtitle|شتائم|شتيم|سباب|ألفاظ|الفاظ|كلام بذيء|كتم",
-    "visual": r"kiss|nud|sex|intima|gore|blood|blur|scene|visual|قبلة|قبلات|تقبيل|عري|\bال?دم\b|دماء|دموي|مشاهد|تمويه|تشويش",
+    "visual": r"kiss|nud|sex|intima|gore|blood|violen|behead|decapitat|blur|scene|visual|قبلة|قبلات|تقبيل|عري|عنف|\bال?دم\b|دماء|دموي|مشاهد|تمويه|تشويش",
+    "story": r"summar|story card|text card|continuity|ملخص|تلخيص|بطاقة",
     "review": r"review|check the (findings|decisions)|confirm|approve|راجع|مراجعة",
     "verify": r"verif|double.?check|still (contains?|has)|is it clean|تحقق|تأكد",
     "render": r"render|export|encode|تصدير",
+    "studio": r"studio|compare|side.by.side|قارن|مقارنة|ستوديو",
 }
 EVERYTHING = r"clean|family|kid|child|filter|safe|purecut|نظف|تنظيف|عائل|أطفال|اطفال"
 
@@ -28,9 +30,9 @@ def goals(request: str) -> list[str]:
     content = [g for g in found if g in ("language", "visual")]
     only = re.search(r"\bonly\b|\bjust\b|فقط", text)
     if not found or (re.search(EVERYTHING, text) and not (only and content)):
-        return ["visual", "language", "review", "render", "verify"]
+        return ["visual", "language", "story", "review", "render", "verify"]
     if content:  # an edit always filters profanity (R6 has no off switch) and ends with a render and a check
-        return [*(["visual"] if "visual" in content else []), "language", "review", "render", "verify"]
+        return [*(["visual"] if "visual" in content else []), "language", *(["story"] if "visual" in content else []), "review", "render", "verify"]
     return found
 
 

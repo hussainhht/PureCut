@@ -4,13 +4,13 @@ description: Review and locate sensitive pictures in a video for PureCut - nudit
 license: Apache-2.0
 compatibility: Needs the purecut command and a reviewer who can see pictures (an agent with vision, or a person).
 metadata:
-  version: "0.1.0"
+  version: "0.2.0"
 ---
 
 # Reviewing pictures
 
-The local detectors are good at finding candidates and poor at judging them. Kissing, intimacy and gore come from a
-general picture model that also reacts to faces close together, wounds in make-up, or red light. You are the judge.
+The local detectors are good at finding candidates and less good at judging them. Kissing, intimacy, gore and explicit scenes
+come from general picture models that also react to faces close together, wounds in make-up, or red light. You are the judge.
 
 **Before opening any sheet as an online model, ask the user**: the sheets contain frames of their film.
 
@@ -29,9 +29,9 @@ general picture model that also reacts to faces close together, wounds in make-u
 |---|---|---|
 | Sexual act, clearly shown or strongly implied by movement and nudity | `explicit_sex` | The scene is removed |
 | Kissing on the mouth, passionate embrace, foreplay | `kissing` or `intimacy` | Blur, intimate sound muted, other dialogue kept |
-| Bare breasts, buttocks, genitals, or see-through equivalents | `nudity` | Tracked blur on the person |
+| Bare breasts, buttocks, genitals, or see-through equivalents | `nudity` | Tracked blur on the person. A clearly nude shot in which nobody speaks is removed; `"relevance"` decides otherwise |
 | Any of this small in the background, on a screen or a poster | `background_sensitive` | Blur on that area only |
-| Open wounds, organs, dismemberment, blood spraying | `gore` | Blur on that area |
+| Open wounds, organs, dismemberment, blood spraying, and what is left of it afterwards | `gore` | Blur on that area |
 | Fighting, a little blood, a scratch, a kiss on the cheek between relatives, a baby, swimwear, a bare chest of a man | `combat`, `blood_mild`, `minor_injury`, `safe` | Nothing. Say so instead of leaving it out |
 
 - A model finding inside a range you list in `reviewed` is dismissed unless you repeat it in `signals`. List only what you
@@ -47,5 +47,5 @@ No box means the whole picture is blurred, except for `background_sensitive`, wh
 
 ## Removed scenes
 
-If a removed scene carries plot, add a story card: one or two neutral sentences that only repeat what the transcript or
-the pictures support, with the cue ids in `grounded_in`. If you cannot support it, leave it out. Never invent plot.
+Whole scenes, edges of a cut, and the choice between cutting and blurring: purecut-scenes. Wounds and fights: purecut-violence.
+What the viewer has to know after a cut: purecut-story.

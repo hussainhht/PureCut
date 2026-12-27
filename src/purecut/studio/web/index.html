@@ -1,0 +1,146 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>PureCut Review Studio</title>
+    <link rel="icon" href="/assets/mark.svg" />
+    <script src="/assets/theme.js"></script>
+    <link rel="stylesheet" href="/assets/styles.css" />
+    <link rel="stylesheet" href="/assets/review.css" />
+    <script type="module" src="/assets/main.js"></script>
+  </head>
+  <body>
+    <header>
+      <h1>
+        <svg width="26" height="26" viewBox="0 0 26 26" fill="currentColor" aria-hidden="true">
+          <path d="M2 2H24L21 7H2Z" fill="var(--c-crimson)" />
+          <path d="M2 9H8V24H2ZM10 9H20L16 16H10Z" /></svg
+        >PureCut <span>Review Studio</span>
+      </h1>
+      <div class="jobs row">
+        <select id="job" aria-label="Review job" disabled></select>
+        <select id="render" aria-label="Render version" hidden></select>
+      </div>
+      <div id="progress" class="mono"></div>
+      <button id="report" class="outline" data-icon="flag" disabled>Report missed</button>
+      <button id="keys" data-icon="keys" title="Keyboard shortcuts (?)"></button>
+      <button id="theme" aria-label="Switch to light theme">
+        <svg width="22" height="22" viewBox="0 0 24 24" aria-hidden="true">
+          <mask id="moon">
+            <rect width="24" height="24" fill="white" />
+            <circle cx="16.5" cy="8" r="7" />
+          </mask>
+          <circle id="disc" cx="12" cy="12" r="8.5" mask="url(#moon)" fill="currentColor" />
+          <path
+            d="M12 1v3m0 16v3M1 12h3m16 0h3M4 4l2 2m12 12 2 2M4 20l2-2M18 6l2-2"
+            stroke="var(--c-red)"
+            stroke-width="1.6"
+          />
+        </svg>
+      </button>
+    </header>
+    <p id="loading" role="status">Opening review…</p>
+    <main hidden>
+      <section id="stage" aria-label="Video comparison" data-view="source">
+        <div class="bar" id="views">
+          <div class="seg row">
+            <button data-view="source" title="Original (A)">Original</button>
+            <button data-view="output" title="Filtered (B)">Filtered</button>
+            <button data-view="both" data-icon="both" title="Side by side (C)">Side by side</button>
+          </div>
+          <select id="against" aria-label="Compare with" title="Compare with" hidden></select>
+          <button id="sound" title="Switch sound (S)" data-icon="sound"></button>
+          <button id="preview" data-icon="film" title="Preview copies for smoother scrubbing">Previews</button>
+        </div>
+        <div id="pictures">
+          <div class="picture" id="original">
+            <video id="source" preload="auto" playsinline aria-label="Original"></video>
+            <div id="overlay"></div>
+            <div class="caption"><b id="srcName">Original</b> <span id="srcClock"></span></div>
+            <div class="hold" hidden></div>
+          </div>
+          <div class="picture" id="filtered">
+            <video id="output" preload="auto" muted playsinline aria-label="Filtered"></video>
+            <div class="caption"><b id="outName">Filtered</b> <span id="outClock"></span></div>
+            <div class="hold" hidden></div>
+          </div>
+        </div>
+        <div id="transport" class="bar">
+          <div class="row">
+            <button id="prev" data-icon="prev" title="Previous edit (J)"></button>
+            <button id="play" data-icon="play" title="Play (Space)"></button>
+            <button id="next" data-icon="next" title="Next edit (L)"></button>
+          </div>
+          <div id="clocks" class="mono row">
+            <input id="time" aria-label="Original time" title="Go to original time" spellcheck="false" />
+            <span id="duration"></span><span id="copyTime"></span>
+          </div>
+          <div class="row">
+            <button id="loop" data-icon="loop" title="Loop selection (R)" aria-pressed="false"></button>
+            <button id="around" data-icon="around" title="Play around edit (E)"></button>
+            <select id="rate" aria-label="Playback speed"></select>
+          </div>
+          <div class="row audio">
+            <button id="mute" data-icon="sound" title="Mute (M)"></button>
+            <input type="range" min="0" max="1" value="1" step=".01" id="volume" aria-label="Volume" />
+            <button id="full" data-icon="full" title="Fullscreen (F)"></button>
+          </div>
+        </div>
+      </section>
+      <section id="timeline" aria-label="Timeline">
+        <div id="resize" role="separator" tabindex="0" aria-label="Resize timeline"></div>
+        <div class="bar" id="tools">
+          <div class="seg row">
+            <button id="graph" data-icon="tracks" aria-pressed="true">Timeline</button>
+            <button id="list" data-icon="list" aria-pressed="false">List</button>
+          </div>
+          <button id="categories" data-icon="filter" popovertarget="filters">Tracks</button>
+          <div id="filters" popover>
+            <div class="label">Filter tracks</div>
+            <div id="chips"></div>
+            <button id="all">Show all</button>
+          </div>
+          <select id="state" aria-label="Filter edits">
+            <option value="all">All edits</option>
+            <option value="needs">Needs review</option>
+            <option value="new">Not reviewed yet</option>
+            <option value="changed" hidden disabled>Changed</option>
+          </select>
+          <div class="row" id="zoom">
+            <button id="minus" data-icon="minus" title="Zoom out (-)"></button>
+            <button id="fit" title="Fit timeline (0)">Fit</button>
+            <button id="plus" data-icon="plus" title="Zoom in (+)"></button>
+          </div>
+        </div>
+        <div id="tracks">
+          <div id="names"></div>
+          <canvas
+            id="chart"
+            tabindex="0"
+            aria-label="Original timeline. Use arrows to browse and Enter to select."
+          ></canvas>
+        </div>
+        <div id="editList" hidden></div>
+        <div class="sr" id="live" aria-live="polite"></div>
+        <div id="tip" hidden></div>
+      </section>
+      <aside>
+        <div class="bar tabs">
+          <button id="inspect" aria-pressed="true">Inspector</button>
+          <button id="feedback" aria-pressed="false">Feedback <span id="count"></span></button>
+        </div>
+        <div id="panel"></div>
+        <div id="items" hidden></div>
+      </aside>
+    </main>
+    <dialog aria-labelledby="heading">
+      <div class="bar">
+        <h2 id="heading"></h2>
+        <button id="close" data-icon="close" title="Close (Esc)"></button>
+      </div>
+      <div id="dialogBody"></div>
+    </dialog>
+    <div role="status" id="toast" hidden></div>
+  </body>
+</html>
