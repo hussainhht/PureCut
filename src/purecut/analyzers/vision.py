@@ -1,6 +1,6 @@
 """Local picture analysis: what is on screen, and where.
 
-Three small models with permissive licences. They are screening tools, not judges: scores feed
+Small models with permissive licences. They are screening tools, not judges: scores feed
 the policy thresholds, and anything uncertain is flagged for an agent or a person to look at.
 """
 
@@ -10,12 +10,15 @@ import base64
 import hashlib
 import json
 from dataclasses import dataclass
+from functools import lru_cache
+from pathlib import Path
 from typing import Callable, Protocol, Sequence
 
 import numpy as np
 
-from ..core.models import require, usable
-from .onnx import each, resize, session, softmax
+from ..core.errors import PureCutError
+from ..core.models import usable
+from .onnx import call, each, resize, session, softmax
 
 Frame = np.ndarray  # RGB uint8
 Box = tuple[float, float, float, float]  # x, y, w, h as fractions
@@ -59,10 +62,41 @@ class NsfwModel:
         out: list[dict] = [{} for _ in frames]
         asked = [(row, "nsfw", f) for row, f in zip(out, frames)]
         asked += [(row, "nsfw_lift", b) for row, f in zip(out, frames) if (b := lift(f)) is not None]
-        inputs = [{"input": resize(f, 384, 384).astype(np.float32).transpose(2, 0, 1)[None] / 127.5 - 1.0} for *_, f in asked]
-        for (row, name, _), y in zip(asked, each(self.id, inputs)):  # the export has a fixed batch size of one
+        ready = lambda ask: {"input": resize(ask[2], 384, 384).astype(np.float32).transpose(2, 0, 1)[None] / 127.5 - 1.0}  # noqa: E731
+        for (row, name, _), y in zip(asked, each(self.id, asked, ready)):
             row[name] = round(float(softmax(y)[0, 0]), 4)
         return out
+
+
+class LevelModel:
+    """Freepik EVA-02: nothing, suggestive (`low`), partly nude (`medium`) or explicit (`high`).
+
+    More than a second per picture without a graphics card, so it only judges pictures that already look
+    suspicious. It knows bare chests and swimwear from nudity, which the fast model does not.
+    """
+
+    id = "nsfw-levels"
+    version = 1
+
+    def scores(self, frames: Sequence[Frame]) -> list[dict]:
+        def ready(f: Frame) -> dict:
+            lifted = lift(f)
+            return {"pixel_values": standard(f if lifted is None else lifted, 448)}
+
+        return [{k: round(float(v), 4) for k, v in zip(("low", "medium", "high"), softmax(y)[0, 1:])} for y in each(self.id, frames, ready)]
+
+
+CLIP_MEAN, CLIP_STD = np.array((0.48145466, 0.4578275, 0.40821073), np.float32), np.array((0.26862954, 0.26130258, 0.27577711), np.float32)
+
+
+def standard(f: Frame, side: int) -> np.ndarray:
+    """A batch of one, as the models of the CLIP family want it. Squashed to a square: a widescreen crop would hide the sides."""
+    return ((resize(f, side, side).astype(np.float32) / 255.0 - CLIP_MEAN) / CLIP_STD).transpose(2, 0, 1)[None]
+
+
+def packed(vector: np.ndarray, name: str) -> dict:
+    """A picture embedding of length one, small enough to be stored for every picture."""
+    return {name: base64.b64encode((vector / np.linalg.norm(vector)).astype("<f2").tobytes()).decode()}
 
 
 # Contrastive prompts. A frame's score for a label is its share of the softmax over every prompt,
@@ -93,58 +127,42 @@ WRITING = {"text on a screen", "film credits"}  # counted apart: the nudity mode
 TEMPLATES = ("{}", "a movie still of {}", "a photo of {}")
 
 
+PROMPT_FILE = Path(__file__).with_name("data") / "clip-prompts.npz"
+
+
+def prompt_key() -> str:
+    return hashlib.sha256(json.dumps([PROMPTS, TEMPLATES], sort_keys=True).encode()).hexdigest()[:16]
+
+
+@lru_cache(maxsize=1)
+def prompts() -> np.ndarray:
+    """The embeddings of the prompts, shipped with PureCut: only the picture half of the model is needed."""
+    with np.load(PROMPT_FILE) as z:
+        if str(z["key"]) != prompt_key():
+            raise PureCutError("The prompts for CLIP were changed without a new embedding file", hint="python tools/embed_concepts.py")
+        e = z["text"].astype(np.float32)
+    return e / np.linalg.norm(e, axis=1, keepdims=True)
+
+
 class ClipModel:
     """CLIP ViT-B/32 zero-shot scores against the prompts above."""
 
     id = "clip-vit-b32"
+    version = 2  # of the stored picture data
 
     def __init__(self) -> None:
         self.names = ["writing" if p in WRITING else label for label, ps in PROMPTS.items() for p in ps]
-        self._text: np.ndarray | None = None
-
-    def _embed_text(self) -> np.ndarray:
-        phrases = [p for ps in PROMPTS.values() for p in ps]
-        texts = [t.format(p) for p in phrases for t in TEMPLATES]
-        cache = require(self.id) / f"text-{hashlib.sha256(json.dumps(texts).encode()).hexdigest()[:12]}.npy"
-        if cache.is_file():
-            return np.load(cache)
-        from tokenizers import Tokenizer
-
-        tok = Tokenizer.from_file(str(require(self.id) / "tokenizer.json"))
-        s = session(self.id, "text.onnx")
-        rows = [s.run(None, {"input_ids": np.array([tok.encode(t).ids], np.int64)})[0][0] for t in texts]
-        e = np.stack(rows)
-        e /= np.linalg.norm(e, axis=1, keepdims=True)
-        e = e.reshape(len(phrases), len(TEMPLATES), -1).mean(axis=1)
-        e /= np.linalg.norm(e, axis=1, keepdims=True)
-        np.save(cache, e)
-        return e
-
-    @staticmethod
-    def _prepare(f: Frame) -> np.ndarray:
-        # Squash to a square instead of cropping: a widescreen crop would hide the sides.
-        x = resize(f, 224, 224).astype(np.float32) / 255.0
-        mean, std = (0.48145466, 0.4578275, 0.40821073), (0.26862954, 0.26130258, 0.27577711)
-        return ((x - np.array(mean, np.float32)) / np.array(std, np.float32)).transpose(2, 0, 1)
 
     def scores(self, frames: Sequence[Frame]) -> list[dict]:
         """The picture embedding itself; labels() turns it into scores."""
-        out: list[dict] = []
-        for i in range(0, len(frames), 8):
-            batch = np.stack([self._prepare(f) for f in frames[i : i + 8]])
-            v = session(self.id, "vision.onnx").run(None, {"pixel_values": batch})[0]
-            v = v / np.linalg.norm(v, axis=1, keepdims=True)
-            out += [{"clip": base64.b64encode(row.astype("<f2").tobytes()).decode()} for row in v]
-        return out
+        return [packed(y[0], "clip") for y in each(self.id, frames, lambda f: {"pixel_values": standard(f, 224)}, file="picture.onnx")]
 
     def labels(self, rows: Sequence[dict]) -> list[dict[str, float]]:
-        if self._text is None:
-            self._text = self._embed_text()
         if not rows:
             return []
         v = np.stack([np.frombuffer(base64.b64decode(r["clip"]), "<f2") for r in rows]).astype(np.float32)
         out = []
-        for row in softmax(100.0 * v @ self._text.T):
+        for row in softmax(100.0 * v @ prompts().T):
             d: dict[str, float] = {}
             for label, value in zip(self.names, row):
                 d[label] = d.get(label, 0.0) + float(value)
@@ -152,10 +170,16 @@ class ClipModel:
         return out
 
 
+@lru_cache(maxsize=1)
+def typical_look() -> np.ndarray:
+    """The average CLIP embedding of film frames, measured on Sintel, Tears of Steel (CC BY) and The Kiss (1896)."""
+    return np.load(Path(__file__).with_name("data") / "typical-look.npy").astype(np.float32)
+
+
 def find_people(f: Frame, threshold: float = 0.4) -> list[tuple[float, Box]]:
-    """Person boxes from D-FINE nano, best first."""
+    """Person boxes from D-FINE nano, best first. One thread: for many pictures use onnx.together."""
     x = resize(f, 640, 640).astype(np.float32).transpose(2, 0, 1)[None] / 255.0
-    logits, boxes = session("dfine-nano").run(None, {"pixel_values": x})
+    logits, boxes = call(session("dfine-nano", single=True), None, {"pixel_values": x})
     p = 1.0 / (1.0 + np.exp(-logits[0, :, 0]))
     out: list[tuple[float, Box]] = []
     for k in np.argsort(-p):
@@ -239,27 +263,33 @@ class Suite:
     clip: FrameModel | None = None
     people: Callable[[Frame], list[tuple[float, Box]]] | None = None
     exposed: Callable[[Frame], list[tuple[float, Box]]] | None = None
+    concepts: FrameModel | None = None  # a second, independent opinion on every sampled picture
+    levels: FrameModel | None = None  # slow and careful: only for pictures that already look suspicious
     thorough: bool = False
     missing: tuple[str, ...] = ()
 
     @property
     def frame_models(self) -> list[FrameModel]:
-        models = [m for m in (self.nsfw, self.clip) if m]
+        models = [m for m in (self.nsfw, self.clip, self.concepts) if m]
         return [*models, PersonNsfwModel()] if self.thorough and self.nsfw and self.people else models
 
     @property
     def names(self) -> list[str]:
         extra = [n for n, on in (("dfine-nano", self.people), ("nudenet-320n", self.exposed)) if on]
-        return [m.id for m in (self.nsfw, self.clip) if m] + extra
+        return [m.id for m in (self.nsfw, self.clip, self.concepts, self.levels) if m] + extra
 
 
 def default_suite(thorough: bool = False) -> Suite:
-    ids = ("nsfw-vit-tiny-384", "clip-vit-b32", "dfine-nano")
+    from .concepts import ConceptModel
+
+    ids = ("nsfw-vit-tiny-384", "clip-vit-b32", "dfine-nano", "siglip2-b16", "nsfw-levels")
     return Suite(
         nsfw=NsfwModel() if usable(ids[0]) else None,
         clip=ClipModel() if usable(ids[1]) else None,
         people=find_people if usable(ids[2]) else None,
         exposed=find_exposed if usable("nudenet-320n") else None,
+        concepts=ConceptModel() if usable(ids[3]) else None,
+        levels=LevelModel() if usable(ids[4]) else None,
         thorough=thorough,
         missing=tuple(i for i in ids if not usable(i)),
     )

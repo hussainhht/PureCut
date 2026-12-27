@@ -28,7 +28,7 @@ def test_shots_and_sample_times_are_exact(clip):
     r = scan(info, ws.frames(), ws, [m], rate=2)
     assert r["shots"] == [[0, 4], [4, 8], [8, 12]]
     assert [s["i"] for s in r["samples"]] == list(range(0, 288, 12))
-    assert all(s["n"] == s["i"] for s in r["samples"] if not s["same"])
+    assert all(s["n"] == s["i"] for s in r["samples"] if "like" not in s)
     again = Counter()
     assert scan(info, ws.frames(), ws, [again], rate=2) == r and again.calls == 0
 
@@ -51,6 +51,25 @@ def test_segments_resume_and_join_without_seams(clip, monkeypatch):
     m = Counter()
     assert scan(info, ws.frames(), ws, [m], rate=2) == whole
     assert m.calls <= 16  # the first third was not analysed again
+
+
+def test_a_new_model_runs_alone_and_the_others_keep_their_results(clip):
+    path, _ = clip
+    info = probe(path)
+    ws = Workspace(info)
+    first = Counter()
+    scan(info, ws.frames(), ws, [first], rate=2)
+
+    class Second(Counter):
+        id = "second"
+
+        def scores(self, frames):
+            return [{"m": x["n"] + 1} for x in super().scores(frames)]
+
+    again, second = Counter(), Second()
+    r = scan(info, ws.frames(), ws, [again, second], rate=2)
+    assert again.calls == 0 and second.calls == first.calls
+    assert all(s["m"] == s["n"] + 1 for s in r["samples"])
 
 
 def test_still_pictures_are_scored_once_and_any_local_change_is_seen():

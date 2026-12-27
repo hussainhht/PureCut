@@ -21,6 +21,7 @@ class BlurOp:
     strength: float
     feather: float
     decision: str
+    colour: float = 1.0  # how much of the colour stays: blood is known by its red however soft the picture is
 
 
 @dataclass(frozen=True)
@@ -147,6 +148,7 @@ def build_plan(edl: dict, info: MediaInfo, frames: FrameTable | None, policy: Po
                         a.get("strength", defaults["blur"]["strength"]),
                         a.get("feather", defaults["blur"]["feather"]),
                         d["id"],
+                        a.get("colour", 1.0),
                     )
                 )  # fmt: skip
             elif a["type"] == "mute_audio":

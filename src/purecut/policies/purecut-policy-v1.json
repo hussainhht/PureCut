@@ -1,8 +1,8 @@
 {
   "policy_id": "purecut-default",
-  "version": "1.0.0",
+  "version": "1.2.0",
   "schema_version": "1.0",
-  "description": "PureCut Content Policy V1. Independent of any AI model or provider. See POLICY.md for the prose version.",
+  "description": "PureCut Content Policy V1.2. Independent of any AI model or provider. See POLICY.md for the prose version.",
   "defaults": {
     "blur": { "style": "blur", "strength": 1.0, "padding": 0.18, "feather": 0.12, "shape": "ellipse" },
     "mute": { "fill": "room_tone", "channels": "all", "fade": 0.012 },
@@ -23,7 +23,7 @@
         "actions": [{ "type": "blur_full" }, { "type": "mute_audio", "mode": "mute" }]
       },
       "padding": { "before": 0.2, "after": 0.2 },
-      "story": { "card": "when_dialogue_lost", "card_seconds": 5.0, "max_words": 45, "never_invent": true }
+      "story": { "card": "when_dialogue_lost", "card_seconds": 3.5, "max_seconds": 16.0, "max_words": 45, "never_invent": true }
     },
     {
       "id": "R2",
@@ -43,6 +43,10 @@
       "labels": ["nudity"],
       "thresholds": { "apply": 0.6, "review": 0.35 },
       "actions": [{ "type": "blur_region", "fallback": "blur_full", "padding": 0.22 }],
+      "without_story": {
+        "actions": [{ "type": "remove_segment", "snap": "none" }],
+        "min_confidence": 0.85, "min_share": 0.6, "min_silence": 6, "max_seconds": 45, "bridge": 1.2
+      },
       "on_uncertain": { "mode": "apply_and_flag" },
       "padding": { "before": 0.3, "after": 0.3 }
     },
@@ -57,12 +61,15 @@
     },
     {
       "id": "R5",
-      "title": "Graphic blood and gore",
+      "title": "Graphic violence and gore",
       "labels": ["gore"],
-      "thresholds": { "apply": 0.75, "review": 0.5 },
-      "actions": [{ "type": "blur_region", "fallback": "blur_full" }],
-      "on_uncertain": { "mode": "flag_only" },
-      "padding": { "before": 0.15, "after": 0.15 },
+      "thresholds": { "apply": 0.7, "review": 0.45 },
+      "actions": [
+        { "type": "blur_region", "fallback": "blur_full", "padding": 0.2, "colour": 0.35 },
+        { "type": "mute_audio", "mode": "mute", "keep_safe_dialogue": true, "when": "picture_hidden" }
+      ],
+      "on_uncertain": { "mode": "apply_provisional", "actions": [{ "type": "blur_region", "fallback": "flag", "padding": 0.2, "colour": 0.35 }] },
+      "padding": { "before": 0.3, "after": 0.4 },
       "preserve_labels": ["combat", "blood_mild", "minor_injury"]
     },
     {

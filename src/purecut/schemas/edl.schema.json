@@ -110,6 +110,10 @@
           }
         },
         {
+          "if": { "properties": { "type": { "enum": ["blur_region", "blur_full"] } } },
+          "then": { "properties": { "colour": { "type": "number", "minimum": 0, "maximum": 1 }, "strength": { "type": "number", "minimum": 0.6, "maximum": 3 } } }
+        },
+        {
           "if": { "properties": { "type": { "const": "mute_audio" } } },
           "then": {
             "required": ["mode"],

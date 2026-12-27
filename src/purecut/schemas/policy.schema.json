@@ -78,6 +78,8 @@
         "shape": { "enum": ["ellipse", "rect"] },
         "padding": { "type": "number", "minimum": 0, "maximum": 1 },
         "keep_safe_dialogue": { "type": "boolean" },
+        "colour": { "description": "Share of the colour that stays inside the blur", "type": "number", "minimum": 0, "maximum": 1 },
+        "when": { "description": "picture_hidden: only while the whole picture is hidden", "enum": ["always", "picture_hidden"] },
         "replacement": { "type": "string", "minLength": 1, "maxLength": 12 }
       },
       "additionalProperties": false
@@ -114,6 +116,20 @@
           "properties": {
             "before": { "type": "number", "minimum": 0, "maximum": 5 },
             "after": { "type": "number", "minimum": 0, "maximum": 5 }
+          },
+          "additionalProperties": false
+        },
+        "without_story": {
+          "description": "What happens to a shot that shows this content and nothing else that matters to the story",
+          "type": "object",
+          "required": ["actions", "min_confidence"],
+          "properties": {
+            "actions": { "type": "array", "items": { "$ref": "#/$defs/action" }, "minItems": 1 },
+            "min_confidence": { "type": "number", "minimum": 0, "maximum": 1 },
+            "min_share": { "type": "number", "minimum": 0, "maximum": 1, "description": "Part of the shot in which the content is visible" },
+            "min_silence": { "type": "number", "minimum": 0, "description": "Seconds from the last word before the shot to the first one after it. A shorter silence is a pause in a conversation" },
+            "max_seconds": { "type": "number", "minimum": 0, "description": "Longer runs are left to a reviewer" },
+            "bridge": { "type": "number", "minimum": 0, "description": "A silent shot shorter than this between two removed ones goes with them" }
           },
           "additionalProperties": false
         },

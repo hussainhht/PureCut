@@ -17,8 +17,11 @@
       "type": "array",
       "items": {
         "type": "object",
-        "required": ["start", "end", "text"],
+        "description": "What to show in place of a removed scene. `none` instead of `text`: the lost dialogue was read and nothing in it matters",
+        "required": ["start", "end"],
+        "oneOf": [{ "required": ["text"] }, { "required": ["none"] }],
         "properties": {
+          "none": { "type": "string", "minLength": 3, "description": "Why no card is needed" },
           "start": { "type": "number", "minimum": 0 },
           "end": { "type": "number", "minimum": 0 },
           "text": { "type": "string", "minLength": 3, "maxLength": 400 },
@@ -89,7 +92,11 @@
         "audio_track": { "type": "integer", "minimum": 0 },
         "subtitle": { "type": "object" },
         "evidence": { "type": "object" },
-        "note": { "type": "string" }
+        "note": { "type": "string" },
+        "relevance": {
+          "enum": ["story", "none"],
+          "description": "Nudity only. story: the moment matters, hide the body and keep the shot. none: it can go. Left out: decided by whether anybody speaks"
+        }
       }
     }
   }

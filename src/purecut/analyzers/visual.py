@@ -1,172 +1,485 @@
 """From model scores to visual signals: when something happens, how sure we are, and where.
 
-Scores of zero-shot labels are capped below the policy's "act on your own" threshold unless the
-evidence was checked in our own tests, so a guess of that kind is always flagged for review and
-never edits the film by itself. See docs/RESEARCH.md for the measurements behind the numbers.
+Two passes. The first one has looked at the whole film twice a second (scan.py) and may suspect too much. Every
+suspicious spot then gets one close look: more pictures, every person on their own, picture tiles for wounds, and a slow
+model that can tell a bare chest from nudity. Only what is left after that becomes a signal. What the numbers of the
+models mean is written down in one place, evidence.py. See docs/RESEARCH.md for the measurements behind it.
 """
 
 from __future__ import annotations
 
+from bisect import bisect_left
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass
-from typing import Sequence
+from dataclasses import dataclass, field
+from itertools import islice
+from typing import Callable, Sequence
 
 import numpy as np
 
-from ..adapters.ffmpeg.frames import fit, stream
+from ..adapters.ffmpeg.frames import fit, grab, stream
 from ..core.media import FrameTable, MediaInfo
 from ..core.proc import Progress, no_progress
-from ..core.timeline import merge
-from ..core.workspace import Workspace, stable_hash
+from ..core.timeline import merge, overlap
+from ..core.workspace import Workspace, stable_hash, write_json
 from ..editors.masks import hull
 from ..editors.tracking import iou
+from . import evidence, scenes
+from .evidence import RULES, Rule, confidence, raw_score
+from .explicit import Shot, conflicts, sequences
+from .onnx import together, workers
 from .scan import WIDTH, is_flat
-from .tiling import find_small
+from .tiling import find_small, tiles
 from .vision import Box, Suite, crop
 
-DENSE = 6.0  # frames per second when a suspicious range is looked at closely
-VISUAL_VERSION = 3
-AT_ONCE = 2  # suspicious ranges looked at side by side
+__all__ = ["RULES", "Rule", "confidence", "confirmed", "explicit_scenes", "labelled", "link", "ranges", "raw_score", "suspicious", "visual_signals"]
 
-
-@dataclass(frozen=True)
-class Rule:
-    label: str
-    enter: float  # raw score that opens a range
-    stay: float  # raw score that keeps it open
-    points: tuple[tuple[float, float], ...]  # raw score -> policy confidence, piecewise linear
-    peak: bool = False  # judge a range by its strongest frame instead of its typical one
-
-
-RULES = (
-    # Vendor decision boundary is 0.5. One frame is enough: missing nudity is worse than a needless blur.
-    Rule("nudity", 0.5, 0.35, ((0.35, 0.3), (0.5, 0.45), (0.7, 0.62), (1.0, 0.97)), peak=True),
-    Rule("kissing", 0.42, 0.3, ((0.3, 0.35), (0.5, 0.5), (0.62, 0.72), (0.85, 0.88), (1.0, 0.92))),
-    Rule("intimacy", 0.4, 0.28, ((0.28, 0.3), (0.45, 0.5), (1.0, 0.7))),
-    Rule("gore", 0.5, 0.35, ((0.35, 0.3), (0.55, 0.5), (1.0, 0.72))),
-)  # fmt: skip
+DENSE = 5.0  # pictures per second in a close look
+VISUAL_VERSION = 6
+AT_ONCE = 6  # suspicious spots looked at side by side: one reads the film while others wait for a model
+TOGETHER = 64  # pictures of a spot in memory at a time
+WHO_VERSION = 1
+AGAIN = 3  # pictures per shot in which a wound is compared with its look-alikes
+CAREFUL = 4  # pictures per spot for the slow model, one more for every two seconds beyond the fourth
 
 
 def labelled(rows: list[dict], suite: Suite) -> list[dict]:
     """Stored model results plus label scores."""
-    if not hasattr(suite.clip, "labels"):
-        return rows
-    with_clip = [r for r in rows if "clip" in r]
-    done = {id(r): lab for r, lab in zip(with_clip, suite.clip.labels(with_clip))}
-    return [{**{k: v for k, v in r.items() if k != "clip"}, **done.get(id(r), {})} for r in rows]
+    for model, field in ((suite.clip, "clip"), (suite.concepts, "sig")):
+        if not hasattr(model, "labels"):
+            continue
+        with_it = [r for r in rows if field in r]
+        done = {id(r): lab for r, lab in zip(with_it, model.labels(with_it))}
+        rows = [{**{k: v for k, v in r.items() if k != field}, **done.get(id(r), {})} for r in rows]
+    return rows
 
 
-def raw_score(sample: dict, label: str) -> float:
-    if sample.get("flat"):
-        return 0.0
-    if label == "nudity":
-        whole = max(sample.get("nsfw", 0.0), sample.get("nsfw_lift", 0.0))
-        if sample.get("writing", 0.0) >= 0.6 and whole < 0.85:  # credits, unless the model is very sure
-            return sample.get("nsfw_person", 0.0)
-        return max(sample.get(k, 0.0) for k in ("nsfw", "nsfw_lift", "nsfw_person"))
-    return sample.get(label, 0.0)
+# --- first pass: where to look closely ---
 
 
-def confidence(rule: Rule, values: Sequence[float]) -> float:
-    v = np.sort(np.asarray(values, dtype=float))[::-1]
-    raw = float(v[0]) if rule.peak else float(v[: max(2, (len(v) + 1) // 2)].mean())
-    if not rule.peak and len(v) < 2:
-        raw *= 0.85  # one frame of a zero-shot label is weak evidence
-    xs, ys = zip(*rule.points)
-    return round(float(np.interp(raw, xs, ys)), 3)
+@dataclass(frozen=True)
+class Spot:
+    start: float
+    end: float
+    labels: frozenset[str]  # what it may be
 
 
-def ranges(samples: list[dict], rule: Rule, shots: list, span: float) -> list[tuple[float, float, list[float]]]:
-    """Runs of samples above the thresholds, not crossing shots, widened by half a sample period."""
-    out: list[tuple[float, float, list[float]]] = []
-    edges = np.array([s for s, _ in shots])
-    run: list[tuple[float, float]] = []
-    where = -1
-
-    def close() -> None:
-        if run and max(v for _, v in run) >= rule.enter:
-            a, b = shots[where]
-            out.append((max(a, run[0][0] - span), min(b, run[-1][0] + span), [v for _, v in run]))
-        run.clear()
-
-    for s in samples:
-        k = int(np.searchsorted(edges, s["t"] + 1e-6, side="right") - 1)
-        v = raw_score(s, rule.label)
-        if k != where or v < rule.stay:
-            close()
-            where = k
-        if v >= rule.stay:
-            run.append((s["t"], v))
-    close()
+def suspicious(samples: list[dict], shots: list, step: float) -> list[Spot]:
+    """Parts of shots that deserve a close look: any hint of any label, and very short shots that were hardly sampled."""
+    where = scenes.shot_of(shots, [s["t"] for s in samples])
+    inside: dict[int, list[dict]] = {}
+    for k, s in zip(where, samples):
+        inside.setdefault(int(k), []).append(s)
+    out: list[Spot] = []
+    for k, (a, b) in enumerate(shots):
+        rows = inside.get(k, [])
+        spots: list[Spot] = []
+        for r in rows:
+            labels = frozenset([rule.label for rule in RULES if raw_score(r, rule.label) >= rule.look] + ["sex"] * (evidence.sexual(r) >= evidence.SEX_LOOK))
+            if labels:
+                spots.append(Spot(max(a, r["t"] - step), min(b, r["t"] + step), labels))
+        if len(rows) < 2 and b - a > 0.1 and any(s.end >= a - 1.0 for s in out[-1:]):
+            spots = [Spot(a, b, out[-1].labels)]  # a flash next to something suspicious: most blows last less than a second
+        joined: list[Spot] = []
+        for s in spots:
+            last = joined[-1] if joined else None
+            if last and s.start - last.end <= 1.0:
+                joined[-1] = Spot(last.start, max(last.end, s.end), last.labels | s.labels)
+            else:
+                joined.append(s)
+        out += [Spot(a, b, s.labels) if b - a <= 2.5 else s for s in joined]
     return out
+
+
+# --- second pass ---
 
 
 def visual_signals(
     info: MediaInfo, frames: FrameTable, ws: Workspace, scan: dict, suite: Suite, progress: Progress = no_progress
 ) -> dict:
     """Signals document for everything the local picture models found."""
-    fps = float(frames.fps)
-    span = scan["step"] / fps
+    shots, step = scan["shots"], scan["step"] / float(frames.fps)
     samples = labelled(scan["samples"], suite)
-    found = [(rule, r) for rule in RULES for r in ranges(samples, rule, scan["shots"], span)]
-    signals: list[dict] = []
+    spots = suspicious(samples, shots, step)
 
-    def look(item) -> list[dict]:
-        rule, (a, b, _) = item
-        params = [VISUAL_VERSION, rule.label, a, b, suite.names, DENSE]
+    def look(spot: Spot) -> list[dict]:
+        params = [VISUAL_VERSION, spot.start, spot.end, sorted(spot.labels), suite.names, DENSE, getattr(suite.concepts, "words", "")]
         params += ["counted"] if frames.damaged else []
-        return ws.cached("dense", stable_hash(params), lambda: _dense(info, suite, rule, a, b))
+        return ws.cached("close", stable_hash(params), lambda: _close(info, suite, spot))
 
-    with ThreadPoolExecutor(AT_ONCE) as pool:  # short clips: most of the time goes into starting and decoding them
-        for n, ((rule, (a, b, values)), rows) in enumerate(zip(found, pool.map(look, found))):
-            signals += _signals(rule, a, b, values, rows, suite)
-            progress("visual", (n + 1) / len(found), f"{rule.label} at {a:.1f} s")
-    signals += explicit_scenes(signals, samples, suite)
+    looked: list[list[dict]] = []
+    with ThreadPoolExecutor(min(AT_ONCE, workers())) as pool:
+        for n, rows in enumerate(pool.map(look, spots)):
+            looked.append(rows)
+            progress("visual", (n + 1) / len(spots), f"close look at {spots[n].start:.1f} s")
+    groups = _scenes(scan)
+    careful = _careful(info, ws, suite, spots, looked, samples, progress)
+    _shirtless(samples, shots, groups, spots, looked, careful)
+    write_json(ws.path("careful.json"), [r for looks in careful for r in looks])  # for the check of the finished film
+    rows = _together(samples, shots, spots, looked, careful)
+    harmless = _alike(info, ws, suite, rows, shots)
+    signals = [s for rule in RULES for a, b, _ in ranges(rows, rule, shots, step) for s in _signals(rule, a, b, rows, shots)]
+    signals += _dismissed(spots, looked, careful) + harmless
+    judged = _judged(rows, shots)
+    signals += sequences(judged, groups)
+    signals += conflicts(judged, groups, signals)
     return {"version": "1.0", "source": {"provider": "local-vision", "models": suite.names}, "signals": signals}
 
 
-def _dense(info: MediaInfo, suite: Suite, rule: Rule, a: float, b: float) -> list[dict]:
-    """Close look at a suspicious range: score, and boxes of the people concerned, per frame."""
+def _close(info: MediaInfo, suite: Suite, spot: Spot) -> list[dict]:
+    """Every score and every place, for each picture of a spot. Nothing is judged here, so rules can change without reading the film again."""
+    a, b = spot.start, spot.end
     rate = min(DENSE, float(info.video.rate)) if b - a <= 60 else DENSE / 2
-    rows = []
-    for k, f in enumerate(stream(info, size=fit(info, WIDTH), start=a, duration=b - a, fps=rate)):
-        flat = is_flat(f)
-        model = suite.nsfw if rule.label == "nudity" else suite.clip
-        sc = {} if flat or model is None else labelled(model.scores([f]), suite)[0]
-        row = {"t": round(a + k / rate, 4), "v": raw_score(sc, rule.label), "boxes": []}
-        if not flat and suite.people:
-            row["boxes"] = _locate(f, suite, rule.label, row)
-        rows.append(row)
+    rows: list[dict] = []
+    pictures = stream(info, size=fit(info, WIDTH), start=a, duration=b - a, fps=rate)
+    while part := list(islice(pictures, TOGETHER)):
+        seen = []
+        for f in part:
+            k = len(rows)
+            rows.append({"t": round(a + k / rate, 4), "dt": round(1 / rate, 4)})
+            if is_flat(f):
+                rows[-1]["flat"] = True
+            else:
+                seen.append(_Look(f, rows[-1], k % 2 == 0))
+        _look(suite, spot.labels, seen)
     return rows
 
 
-def _locate(f, suite: Suite, label: str, row: dict) -> list[list[float]]:
-    people = [b for _, b in suite.people(f)]
-    if label == "nudity":
-        hits = _bare(f, suite, people, row)
-        if not hits and row["v"] >= 0.5:  # the picture as a whole says yes, nobody in it does: look for smaller figures
-            hits = _bare(f, suite, [b for _, b in find_small(suite.people, f) if b not in people], row)
+@dataclass
+class _Look:
+    """One picture of a close look, and what is known about it."""
+
+    f: np.ndarray
+    row: dict
+    main: bool  # every other picture: only these get the expensive questions
+    people: list[tuple[float, Box]] = field(default_factory=list)
+
+
+def _look(suite: Suite, want: frozenset[str], seen: list[_Look]) -> None:
+    """All models on some pictures. One model after the other, because each is fastest with many pictures at a time."""
+
+    def ask(model, some: list[_Look]) -> None:
+        for x, r in zip(some, labelled(model.scores([x.f for x in some]), suite)):
+            x.row.update(r)
+
+    if not seen:
+        return
+    if "nudity" in want and suite.nsfw:
+        ask(suite.nsfw, seen)
+    if want - {"nudity"} and suite.clip:
+        ask(suite.clip, seen)
+    if want & {"gore", "sex"} and suite.concepts and (some := [x for x in seen if x.main]):  # the slowest of the three
+        ask(suite.concepts, some)
+    if suite.people and want - {"gore"}:
+        for x, found in zip(seen, together(lambda x: suite.people(x.f), seen)):
+            x.people = found
+    for x in seen:
+        x.row["people"] = [list(map(float, p)) for p in _distinct([b for _, b in x.people])]
+    if "nudity" in want:
+        _bare(suite, seen)
+    if "gore" in want and suite.clip:
+        for x in seen:
+            if x.main and raw_score(x.row, "gore") >= evidence.rule("gore").stay:
+                x.row["wounds"] = _wounds(x.f, suite) or _blow(x.f, suite, x.row)
+
+
+def _bare(suite: Suite, seen: list[_Look]) -> None:
+    """People, or parts of them, that look naked on their own: [x, y, w, h, score] in `bare`."""
+    hits: list[list[tuple[Box, float]]] = [[] for _ in seen]
+
+    def score(asked: list[tuple[int, Box]]) -> None:
+        found = suite.nsfw.scores([crop(seen[k].f, b) for k, b in asked]) if suite.nsfw and asked else []
+        for (k, b), r in zip(asked, found):
+            v, row = max(r.values()), seen[k].row
+            row["nsfw_person"] = round(max(row.get("nsfw_person", 0.0), v), 4)
+            if v >= 0.5:
+                hits[k].append((b, v))
+
+    def smaller(k: int) -> list[Box]:
+        x = seen[k]
+        boxes = [b for _, b in x.people]
+        return [b for _, b in find_small(lambda img: x.people if img is x.f else suite.people(img), x.f) if b not in boxes]
+
+    score([(k, b) for k, x in enumerate(seen) for _, b in x.people])
+    # The picture as a whole says yes, nobody in it does: look for smaller figures.
+    lost = [k for k, x in enumerate(seen) if suite.people and not hits[k] and raw_score(x.row, "nudity") >= 0.5]
+    score([(k, b) for k, boxes in zip(lost, together(smaller, lost)) for b in boxes])
+    exposed = together(lambda x: suite.exposed(x.f), seen) if suite.exposed else [[] for _ in seen]
+    for x, hit, found in zip(seen, hits, exposed):
         if suite.exposed:
-            parts = [b for _, b in suite.exposed(f)]
-            if parts:  # exact places are known: use them, plus any flagged person they do not touch
-                row["v"] = max(row["v"], 0.7)
-                hits = parts + [b for b in hits if all(iou(b, p) == 0 for p in parts)]
-        return [list(map(float, b)) for b in _distinct(hits)]
-    if label in ("kissing", "intimacy") and row["v"] >= 0.3 and people:
-        pair = _closest_pair(_distinct(people))
-        share = 0.55 if label == "kissing" else 1.0  # heads and shoulders for a kiss
-        return [list(hull((x, y, w, h * share) for x, y, w, h in pair))]
+            x.row["exposed"] = round(max((s for s, _ in found), default=0.0), 3)
+        if found:  # exact places are known: use them, plus any flagged person they do not touch
+            hit = [(b, s) for s, b in found] + [(b, s) for b, s in hit if all(iou(b, p) == 0 for _, p in found)]
+        x.row["bare"] = [[*map(float, b), round(float(next(s for y, s in hit if y == b)), 3)] for b in _distinct([b for b, _ in hit])]
+
+
+def _wounds(f, suite: Suite) -> list[list[float]]:
+    """The parts of the picture that look like a wound when seen on their own: [x, y, w, h, score]."""
+    h, w = f.shape[:2]
+    parts = [t for grid in (2, 4) for t in tiles(w, h, grid, 0.3)]
+    rows = labelled(suite.clip.scores([f[y : y + th, x : x + tw] for x, y, tw, th in parts]), suite)
+    return [[x / w, y / h, tw / w, th / h, r["gore"]] for (x, y, tw, th), r in zip(parts, rows) if r.get("gore", 0.0) >= 0.4]
+
+
+def _blow(f, suite: Suite, row: dict) -> list[list[float]]:
+    """Where a killing blow happens: the parts of the picture that still look like one on their own. Only for the rare pictures that show it."""
+    if not suite.concepts or evidence.act(row) < evidence.rule("gore").stay:
+        return []
+    h, w = f.shape[:2]
+    parts = tiles(w, h, 3, 0.5)
+    rows = labelled(suite.concepts.scores([f[y : y + th, x : x + tw] for x, y, tw, th in parts]), suite)
+    seen = [(p, r.get("c_behead", -99.0)) for p, r in zip(parts, rows)]
+    best = max(v for _, v in seen)
+    return [[x / w, y / h, tw / w, th / h, 1.0] for (x, y, tw, th), v in seen if v >= max(-4.0, best - 0.7)]
+
+
+def _careful(info, ws: Workspace, suite: Suite, spots, looked, samples, progress: Progress) -> list[list[dict]]:
+    """The slow model on the most suspicious pictures of every spot that may show nudity."""
+    if not suite.levels:
+        return [[] for _ in spots]
+    jobs = []
+    for spot, rows in zip(spots, looked):
+        times: list[float] = []
+        if spot.labels & {"nudity", "sex"}:
+            near = [s for s in samples if spot.start <= s["t"] < spot.end and not s.get("flat")]
+            ranked = sorted([*rows, *near], key=lambda r: -max(raw_score(r, "nudity"), evidence.sexual(r)))
+            for r in ranked:
+                if len(times) >= CAREFUL + max(0, int((spot.end - spot.start - 4) / 2)):
+                    break
+                if not r.get("flat") and all(abs(r["t"] - t) >= 0.35 for t in times):
+                    times.append(r["t"])
+        jobs.append(sorted(times))
+
+    def judge(t: float) -> dict:
+        f = grab(info, t, WIDTH)
+        return {**suite.levels.scores([f])[0], "who": _who(f, suite)} if f is not None else {}
+
+    def judged(t: float) -> dict:
+        second = [suite.concepts.id, getattr(suite.concepts, "version", 1)] if suite.concepts else []
+        params = [suite.levels.id, getattr(suite.levels, "version", 1), WHO_VERSION, second, round(t, 4)]
+        return ws.cached("careful", params, lambda: judge(t))
+
+    times = list(dict.fromkeys(t for job in jobs for t in job))
+    seen: dict[float, dict] = {}
+    with ThreadPoolExecutor(max(1, workers() * 3 // 4)) as pool:  # the model needs about 150 MB of memory for every picture it works on
+        for t, found in zip(times, pool.map(judged, times)):
+            seen[t] = {"t": t, **found, "who": labelled(found.get("who", []), suite)}
+            progress("visual", len(seen) / len(times), f"careful look at {t:.1f} s")
+    return [[dict(seen[t]) for t in job] for job in jobs]
+
+
+def _alike(info, ws: Workspace, suite: Suite, rows: list[dict], shots: list) -> list[dict]:
+    """Every shot with a wound is asked about once more: the clearest pictures, and the place of the wound alone, are compared with
+    harmless things that look like one. The answer goes into the rows. Returns what was taken back, as weak findings that can be looked up."""
+    if not hasattr(suite.concepts, "alike"):
+        return []
+    rule, where, found = evidence.rule("gore"), scenes.shot_of(shots, [r["t"] for r in rows]), {}
+    for k, r in zip(where, rows):
+        if raw_score(r, "gore") >= rule.stay:
+            found.setdefault(int(k), []).append(r)
+    jobs = {
+        k: sorted(mine, key=lambda r: -raw_score(r, "gore"))[:AGAIN]
+        for k, mine in found.items()
+        if max(raw_score(r, "gore") for r in mine) >= rule.enter and max(evidence.act(r) for r in mine) < rule.stay  # a blow is not a wound yet
+    }
+
+    def lead(r: dict) -> list[float]:
+        place = max(r.get("wounds") or [], key=lambda b: b[4], default=None)
+
+        def ask() -> list[float]:
+            f = grab(info, r["t"], 960)
+            return [] if f is None else suite.concepts.alike([f, *([crop(f, tuple(place[:4]), 0.15)] if place else [])])
+
+        return ws.cached("alike", [suite.concepts.id, suite.concepts.version, suite.concepts.words, suite.concepts.alike_words, round(r["t"], 4), place], ask)
+
+    with ThreadPoolExecutor(min(AT_ONCE, workers())) as pool:
+        answers = dict(zip([(k, n) for k, rs in jobs.items() for n in range(len(rs))], pool.map(lead, [r for rs in jobs.values() for r in rs])))
+    out = []
+    for k, rs in jobs.items():
+        seen = [answers[k, n] for n in range(len(rs)) if answers[k, n]]
+        best = max((float(np.median(part)) for part in ([a[0] for a in seen], [a[1] for a in seen if len(a) > 1]) if part), default=-99.0)
+        if best < evidence.ALIKE:
+            continue
+        a, b = found[k][0]["t"], found[k][-1]["t"] + found[k][-1].get("dt", 0.2)
+        out.append({"id": f"v-alike-{a:.2f}", "label": "gore", "start": round(a, 4), "end": round(b, 4), "score": 0.3, "modality": "visual", "provider": "local-vision",
+                    "note": "Looked like a wound, but fits something harmless better", "evidence": {"lead": round(best, 2)}})  # fmt: skip
+        for j, r in zip(where, rows):
+            if j == k:
+                r["alike"] = best
+    return out
+
+
+def _who(f, suite: Suite) -> list[dict]:
+    """The larger people in a picture, each seen alone by the second model: it can tell a man without a shirt from a naked woman."""
+    if not suite.concepts or not suite.people:
+        return []
+    boxes = sorted(_distinct([b for _, b in suite.people(f)]), key=lambda b: -b[2] * b[3])[:4]
+    boxes = [b for b in boxes if b[2] * b[3] >= 0.02]
+    return [{**row, "size": round(float(b[2] * b[3]), 3)} for b, row in zip(boxes, suite.concepts.scores([crop(f, b) for b in boxes]))] if boxes else []
+
+
+def _shirtless(samples: list[dict], shots: list, groups: list[tuple[int, int]], spots: list[Spot], looked, careful) -> None:
+    """Note in the careful looks where a whole scene shows men without a shirt and nobody naked."""
+    where = scenes.shot_of(shots, [s.start for s in spots])
+    times = [s["t"] for s in samples]
+    for first, last in groups:
+        mine = [i for i, k in enumerate(where) if first <= k <= last and careful[i]]
+        pictures = [[*samples[bisect_left(times, spots[i].start) : bisect_left(times, spots[i].end)], *looked[i]] for i in mine]
+        for i, sure in zip(mine, evidence.shirtless([(careful[i], p) for i, p in zip(mine, pictures)])):
+            for r in careful[i]:
+                r["shirtless"] = sure
+
+
+def _together(samples: list[dict], shots: list, spots: list[Spot], looked, careful) -> list[dict]:
+    """All pictures of the film in order. Inside a spot, every picture gets the verdict of the careful looks around it."""
+    rows = [dict(s) for s in samples]
+    times = np.array([s["t"] for s in samples])
+    for spot, close, levels in zip(spots, looked, careful):
+        i, j = np.searchsorted(times, (spot.start - 1e-3, spot.end - 1e-3))
+        close = _filled(close)
+        mine = [*rows[i:j], *close]
+        fast = [raw_score(r, "nudity") for r in mine]
+        # Where the fast model saw it clearly, it also knows when it was not there yet. Where it saw nothing at all, it is too dark for it.
+        sees = max(fast, default=0.0) >= evidence.rule("nudity").enter
+        for r, v in zip(mine, fast):
+            verdict = evidence.naked(_around(levels, r["t"]))
+            if verdict is not None and not (sees and v < 0.3 * max(fast)):
+                r["naked"] = verdict
+        rows += close
+    return sorted(rows, key=lambda r: r["t"])
+
+
+def _filled(close: list[dict]) -> list[dict]:
+    """The second model saw every other picture of a close look. Its opinion counts for the one after it as well: without it the first model alone would decide."""
+    out, last = [], {}
+    for r in close:
+        own = {k: v for k, v in r.items() if k.startswith("c_")}
+        last = own or last
+        out.append(dict(r) if own or r.get("flat") else {**r, **last})
+    return out
+
+
+def _around(levels: list[dict], t: float) -> list[dict]:
+    """The careful looks just before and just after a moment."""
+    k = sum(r["t"] <= t for r in levels)
+    return levels[max(0, k - 1) : k + 1]
+
+
+def _dismissed(spots, looked, careful) -> list[dict]:
+    """What the fast model took for nudity and the careful one did not. Kept as a weak finding, so it can be looked up."""
+    out = []
+    for spot, rows, levels in zip(spots, looked, careful):
+        fast = max((raw_score(r, "nudity") for r in rows), default=0.0)
+        verdict = evidence.naked(levels)
+        if verdict is not None and fast >= evidence.rule("nudity").enter and evidence.settle(fast, verdict) < evidence.rule("nudity").enter:
+            # Keep the proposed positions for a reviewer who overturns this verdict.
+            # They are not active regions and cannot enlarge another person's mask.
+            tracks = link([{"t": r["t"], "boxes": [b[:4] for b in r.get("bare", [])]} for r in rows])
+            seeds = [{"keyframes": [{"t": t, "box": list(box)} for t, box in track]} for track in tracks]
+            out.append({"id": f"v-bare-{spot.start:.2f}", "label": "nudity", "start": round(spot.start, 4), "end": round(spot.end, 4), "score": 0.3, "modality": "visual",
+                        "provider": "local-vision", "note": "Bare skin, but not nudity according to the careful model",
+                        "evidence": {"fast": round(fast, 3), "careful": round(verdict, 3), "review_regions": seeds}})  # fmt: skip
+    return out
+
+
+def confirmed(
+    info: MediaInfo, ws: Workspace, scan: dict, suite: Suite, progress: Progress = no_progress, known: Callable[[Spot], list[dict] | None] = lambda spot: None
+) -> list[dict]:
+    """The first pass alone, with the careful model's verdict where it suspects nudity. For the check of a finished film.
+
+    `known`: the careful looks at a spot that shows the same pictures as the source, or None.
+    """
+    step = scan["step"] / float(ws.frames().fps)
+    samples = labelled(scan["samples"], suite)
+    spots = [s for s in suspicious(samples, scan["shots"], step) if s.labels & {"nudity", "sex"}]
+    nothing: list[list[dict]] = [[] for _ in spots]
+    old = [known(s) for s in spots]
+    new = iter(_careful(info, ws, suite, [s for s, k in zip(spots, old) if k is None], nothing, samples, progress))
+    careful = [next(new) if k is None else k for k in old]
+    _shirtless(samples, scan["shots"], _scenes(scan), spots, nothing, careful)
+    return _together(samples, scan["shots"], spots, nothing, careful)
+
+
+def explicit_scenes(scan: dict, rows: list[dict]) -> list[dict]:
+    """Explicit scenes, from pictures that were already judged."""
+    return sequences(_judged(rows, scan["shots"]), _scenes(scan))
+
+
+def _scenes(scan: dict) -> list[tuple[int, int]]:
+    return scenes.scenes(scan["shots"], scenes.looks(scan["samples"], scan["shots"]))
+
+
+def _judged(rows: list[dict], shots: list) -> list[Shot]:
+    """How naked and how sexual every shot is, for the scenes."""
+    where = scenes.shot_of(shots, [r["t"] for r in rows])
+    out = []
+    for k, (a, b) in enumerate(shots):
+        mine = [rows[i] for i in np.flatnonzero(where == k)]
+        out.append(Shot(a, b, evidence.typical([raw_score(r, "nudity") for r in mine]), evidence.typical([raw_score(r, "sex") for r in mine if "sex" in r or "c_sex" in r])))
+    return out
+
+
+# --- from scores to signals ---
+
+
+def ranges(samples: list[dict], rule: Rule, shots: list, span: float) -> list[tuple[float, float, list[float]]]:
+    """Runs of samples above the thresholds, not crossing shots, widened by the time to the neighbouring sample (at most span)."""
+    out: list[tuple[float, float, list[float]]] = []
+    edges = np.array([s for s, _ in shots])
+    run: list[tuple[float, float]] = []
+    where, before, start, gone = -1, -1e9, 0.0, 1e9  # gone: the first sample without it after the last one with it
+
+    def close(after: float) -> None:
+        if run and max(v for _, v in run) >= rule.enter:
+            a, b = shots[where]
+            out.append((max(a, start), min(b, run[-1][0] + min(span, max(0.0, after - run[-1][0]))), [v for _, v in run]))
+        run.clear()
+
+    for s in samples:
+        k = int(np.searchsorted(edges, s["t"] + 1e-6, side="right") - 1)
+        v = raw_score(s, rule.label)
+        if k != where:
+            close(gone)
+            where, gone = k, 1e9
+        elif v < rule.stay:
+            gone = min(gone, s["t"])
+        if run and s["t"] - run[-1][0] > rule.hold and gone < 1e9:
+            close(gone)
+        if v >= rule.stay:
+            gone = 1e9
+            if not run:
+                start = s["t"] - min(span, s["t"] - before)
+            run.append((s["t"], v))
+        before = s["t"]
+    close(gone)
+    return out
+
+
+def _places(rule: Rule, row: dict) -> list[Box]:
+    """Where in one picture the finding is. Empty: not known."""
+    if rule.label == "nudity":
+        return [tuple(b[:4]) for b in row.get("bare", [])]
+    if rule.label == "gore":
+        return _joined([(tuple(b[:4]), b[4]) for b in row.get("wounds", [])])
+    people = [tuple(p) for p in row.get("people", [])]
+    if rule.label in ("kissing", "intimacy") and raw_score(row, rule.label) >= rule.stay and people:
+        share = 0.55 if rule.label == "kissing" else 1.0  # heads and shoulders for a kiss
+        return [hull((x, y, w, h * share) for x, y, w, h in _closest_pair(people))]
     return []
 
 
-def _bare(f, suite: Suite, people: Sequence[Box], row: dict) -> list[Box]:
-    hits: list[Box] = []
-    for b in people:
-        v = raw_score(suite.nsfw.scores([crop(f, b)])[0], "nudity") if suite.nsfw else 0.0
-        row["v"] = max(row["v"], v)
-        if v >= 0.5:
-            hits.append(b)
-    return hits
+def _joined(hits: list[tuple[Box, float]]) -> list[Box]:
+    """Overlapping tiles as one area each. The small ones are used where there are any: they are more exact."""
+    if not hits:
+        return []
+    best = max(s for _, s in hits)
+    keep = [b for b, s in hits if s >= 0.7 * best]
+    small = [b for b in keep if b[2] < 0.5]
+    keep = small or keep
+    areas: list[Box] = []
+    for b in keep:
+        touching = [a for a in areas if overlap((a[0], a[0] + a[2]), (b[0], b[0] + b[2])) > 0 and overlap((a[1], a[1] + a[3]), (b[1], b[1] + b[3])) > 0]
+        areas = [a for a in areas if a not in touching] + [hull([b, *touching])]
+    return areas if sum(a[2] * a[3] for a in areas) <= 0.6 else []  # almost everything: hide the whole picture
 
 
 def _distinct(boxes: Sequence[Box]) -> list[Box]:
@@ -206,53 +519,40 @@ def link(rows: list[dict], hold: float = 0.7) -> list[list[tuple[float, Box]]]:
     return tracks
 
 
-def _signals(rule: Rule, a: float, b: float, coarse: list[float], rows: list[dict], suite: Suite) -> list[dict]:
-    if not rows:
-        rows = [{"t": a, "v": max(coarse), "boxes": []}]
-    dt = rows[1]["t"] - rows[0]["t"] if len(rows) > 1 else b - a
-    hot = [k for k, r in enumerate(rows) if r["v"] >= rule.stay or r["boxes"]]
-    if hot:  # exact edges from the close look, one step wider on each side
-        a, b = max(a, rows[hot[0]]["t"] - dt), min(b, rows[hot[-1]]["t"] + dt)
-    score = confidence(rule, [*coarse, *(rows[k]["v"] for k in hot)])
+def _signals(rule: Rule, a: float, b: float, rows: list[dict], shots: list) -> list[dict]:
+    """One signal per person or place, plus one for the time in which something is there and nobody knows where."""
+    mine = [{"t": r["t"], "v": raw_score(r, rule.label), "boxes": _places(rule, r), "dt": r.get("dt", 0.25), "seen": "dt" in r,
+             "naked": r.get("naked"), "wounds": bool(r.get("wounds"))} for r in rows if a - 1e-3 <= r["t"] <= b]  # fmt: skip
+    if not mine:
+        return []
+    wounds = [r for r in mine if r["wounds"]] if rule.label == "gore" else []
+    if sum(not r["boxes"] for r in wounds) * 2 >= len(wounds) > 0:  # in most pictures it is everywhere: hide all of it, no switching back and forth
+        for r in mine:
+            r["boxes"] = []
+    hot = [r for r in mine if r["v"] >= rule.stay or r["boxes"]]
+    score = confidence(rule, [r["v"] for r in hot])
+    peak = max(r["v"] for r in hot)
     base = {
-        "label": rule.label,
-        "score": score,
-        "modality": "visual",
-        "provider": "local-vision",
-        "evidence": {"raw_peak": round(max([*coarse, *(r["v"] for r in rows)]), 3), "frames": len(coarse) + len(hot)},
-    }
-    out: list[dict] = []
-    located = []
-    for t in link(rows):
-        t0, t1 = max(a, t[0][0] - dt), min(b, t[-1][0] + dt)
+        "label": rule.label, "score": score, "modality": "visual", "provider": "local-vision",
+        "evidence": {"raw_peak": round(peak, 3), "frames": len(hot), "certain": evidence.certain(rule.label, peak, [r["naked"] for r in hot])},
+    }  # fmt: skip
+    dt = max(r["dt"] for r in mine)
+    out, located = [], []
+    step = dt * 2 if rule.label == "gore" else dt  # wounds are searched in every other picture
+    for t in link([r for r in mine if r["seen"]], max(0.7, rule.hold)):
+        t0, t1 = max(a, t[0][0] - step), min(b, t[-1][0] + step)
         located.append((t0, t1))
         keys = [{"t": round(x, 4), "box": [round(float(v), 4) for v in box]} for x, box in t]
         out.append({**base, "start": round(t0, 4), "end": round(t1, 4), "regions": [{"keyframes": keys, "shape": "ellipse"}]})
-    # Frames that score high while nobody is located: the planner hides the whole picture there.
-    covered = merge(located, gap=dt)
-    blind = [(rows[k]["t"] - dt / 2, rows[k]["t"] + dt / 2) for k in hot
-             if rows[k]["v"] >= rule.enter and not any(s <= rows[k]["t"] <= e for s, e in covered)]  # fmt: skip
+    # Pictures that score high while nobody is located: the planner hides the whole picture there.
+    covered = merge(located, gap=step)
+    # Once a wound was seen clearly, keep its weaker trailing frames too.
+    threshold = rule.stay if rule.label == "gore" else rule.enter
+    blind = [(r["t"] - r["dt"] / 2, r["t"] + r["dt"] / 2) for r in hot if a <= r["t"] < b and r["v"] >= threshold and not any(s <= r["t"] <= e for s, e in covered)]
+    if rule.hold and (known := merge([*located, *blind])):  # in the pauses in between it is still there, and the place is not known
+        blind += [(x, y) for (_, x), (y, _) in zip(known, known[1:])]
     for s, e in merge(blind, gap=2 * dt) or ([] if located else [(a, b)]):
         out.append({**base, "start": round(max(a, s), 4), "end": round(min(b, e), 4)})
     for n, s in enumerate(out):
         s["id"] = f"v-{rule.label}-{s['start']:.2f}-{n}"
-    return out
-
-
-def explicit_scenes(signals: list[dict], samples: list[dict], suite: Suite) -> list[dict]:
-    """Long nudity that the scene model also reads as sex. Hidden at once, cut only after confirmation."""
-    out = []
-    spans = merge([(s["start"], s["end"]) for s in signals if s["label"] == "nudity" and s["score"] >= 0.6], gap=3.0)
-    for a, b in spans:
-        inside = [s for s in samples if a - 0.5 <= s["t"] <= b + 0.5 and not s.get("flat")]
-        if len(inside) < 4 or not suite.clip:
-            continue
-        sex = float(np.mean([s.get("sex", 0) + 0.7 * s.get("intimacy", 0) for s in inside]))
-        if sex >= 0.35:
-            out.append({
-                "id": f"v-explicit-{a:.2f}", "label": "explicit_sex", "start": round(a, 4), "end": round(b, 4),
-                "score": round(min(0.79, 0.45 + 0.5 * sex), 3), "modality": "visual", "provider": "local-vision",
-                "evidence": {"scene_share": round(sex, 3)},
-                "note": "Local models cannot confirm this; an agent or person must before the scene is cut",
-            })  # fmt: skip
-    return out
+    return [s for s in out if s["end"] > s["start"]]

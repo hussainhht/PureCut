@@ -82,6 +82,51 @@ def test_r1_uncertain_is_hidden_but_not_cut():
     assert types(d) == ["blur_full", "mute_audio"] and d["status"] == "provisional" and d["requires_review"]
 
 
+def test_injury_between_dismissed_skin_and_intimacy_never_keeps_the_sound_alone():
+    from purecut.analyzers.explicit import Shot, conflicts
+
+    spans = [(0, 2), (2, 4), (4, 6), (6, 8), (8, 12)]
+    shots = [Shot(a, b, 0.04, 0.01) for a, b in spans]
+    found = [sig("nudity", 0, 2, 0.3), sig("gore", 2, 4), sig("gore", 4, 6), sig("explicit_sex", 8, 12)]
+    extra = conflicts(shots, [(0, 4)], found)
+    assert [(s["start"], s["end"]) for s in extra] == spans[:3]
+    ctx = Context(shots=spans, cues=[{"start": 1, "end": 5, "text": "Test line."}], coverage={"speech": {"status": "done"}})
+    edl = plan(*found, *extra, ctx=ctx)
+    suspect, confirmed = [d for d in edl["decisions"] if d["policy_rule"] == "R1"]
+    assert types(suspect) == ["blur_full", "mute_audio"] and suspect["status"] == "provisional"
+    assert suspect["requires_review"] and suspect["actions"][1]["audio_tracks"] == "all"
+    result = build_plan(edl, info(), frames(), POLICY)
+    for track in result.audio_tracks:
+        assert not subtract([(0, 6)], [(op.start, op.end) for op in result.audio if op.applies_to(track) and op.mode == "mute" and op.channels == "all"])
+    assert result.removed == [(8, 12)] and types(confirmed) == ["remove_segment"]
+    assert not conflicts(shots, [(0, 2), (3, 4)], found)
+    assert not conflicts(shots, [(0, 4)], found[1:])
+    assert not conflicts(shots, [(0, 4)], found[:-1])
+
+
+def test_provisional_cutaway_cannot_extend_or_promote_a_confirmed_cut():
+    weak = sig("explicit_sex", 1, 3, 0.5, evidence={"context_only": True})
+    strong = sig("explicit_sex", 3, 5)
+    a, b = plan(weak, strong, ctx=Context(shots=[(1, 3), (3, 5)]))["decisions"]
+    assert (a["status"], a["end"], b["start"]) == ("provisional", 3, 3)
+    assert types(b) == ["remove_segment"]
+
+
+def test_an_edge_already_covered_by_a_dense_track_does_not_flash_full_frame():
+    def track(region, a, b):
+        return {**region, "tracked": True, "start": a, "end": b}
+
+    signals = doc(sig("nudity", 9.9, 10), sig("nudity", 10, 11, regions=[{**BOX, "tracked": False}]))
+    edl = build_edl(info(), POLICY, [signals], Context(shots=[(9.9, 11)]), track)
+    regions = edl["decisions"][0]["actions"][0]["regions"]
+    assert len(regions) == 1 and regions[0]["start"] == 9.9
+    edl = build_edl(info(), POLICY, [signals], Context(shots=[(9, 10), (10, 11)]), track)
+    assert len(edl["decisions"][0]["actions"][0]["regions"]) == 2
+    tail = doc(sig("gore", 10, 11, regions=[{**BOX, "tracked": False}]), sig("gore", 11, 11.2))
+    d = build_edl(info(), POLICY, [tail], Context(shots=[(9, 13)]), track)["decisions"][0]
+    assert d["actions"][0]["regions"][0]["end"] == d["end"] == 11.6
+
+
 def test_r2_kiss_is_blurred_and_safe_dialogue_kept():
     words = [{"start": 21.0, "end": 21.5}, {"start": 21.6, "end": 22.5}]
     ctx = Context(cues=[{"id": "c1", "start": 21, "end": 22.5, "text": "We leave tomorrow", "words": words}])
@@ -139,6 +184,103 @@ def test_r5_gore_blurred_action_kept():
     edl = plan(sig("gore", 10, 12, 0.9, regions=[BOX]), sig("combat", 30, 60, 0.99), sig("blood_mild", 70, 71, 0.99))
     assert [d["policy_rule"] for d in edl["decisions"]] == ["R5"]
     assert {n["label"] for n in edl["notes"] if n["kind"] == "preserved"} == {"combat", "blood_mild"}
+
+
+def test_r5_where_nothing_is_left_to_see_there_is_nothing_to_hear_but_words():
+    ctx = lambda *cues, status="done": Context(cues=list(cues), coverage={"speech": {"status": status}}, shots=[(0, 10), (10, 14), (14, 60)])  # noqa: E731
+    cue = {"id": "c1", "start": 11.0, "end": 12.0, "text": "Behind you!", "track": 0}
+    (d,) = plan(sig("gore", 10, 14, 0.9), ctx=ctx())["decisions"]
+    assert types(d) == ["blur_full", "mute_audio"] and d["actions"][0]["colour"] < 1 and "ranges" not in d["actions"][1]
+    # The words stay, on the track that has them. The other track has none.
+    (d,) = plan(sig("gore", 10, 14, 0.9), ctx=ctx(cue))["decisions"]
+    ranges = {str(a["audio_tracks"]): a.get("ranges") for a in d["actions"][1:]}
+    assert ranges["[0]"] == [[10, 10.88], [12.15, 14]] and set(ranges) == {"[0]", "[1]"}
+    # Beside a blurred wound the scene goes on, so its sound does too. Nothing is muted unheard, and one blow does not make a fight stutter.
+    for one, how in ((sig("gore", 10, 14, 0.9, regions=[BOX]), {}), (sig("gore", 10, 14, 0.9), {"status": "not_run"}), (sig("gore", 11, 11.2, 0.9), {})):
+        (d,) = plan(one, ctx=ctx(**how))["decisions"]
+        assert len(types(d)) == 1 and types(d)[0].startswith("blur"), (one, how)
+
+
+# --- nudity that adds nothing, and story cards ---
+
+SHOTS = [(0, 20), (20, 24), (24, 27), (27, 60)]
+
+
+def nude(start, end, score=0.95, sure=True, **kw):
+    return sig("nudity", start, end, score, evidence={"certain": sure}, regions=[{**BOX, "keyframes": [{"t": start, "box": [0.4, 0.4, 0.2, 0.2]}]}], **kw)
+
+
+def said(start, end, text="We leave at dawn"):
+    return {"id": f"c{start}", "start": start, "end": end, "text": text, "track": 0}
+
+
+def heard(*cues, status="done"):
+    return Context(shots=SHOTS, cues=list(cues), coverage={"speech": {"status": status}})
+
+
+def test_silent_nude_shots_are_removed_whole():
+    edl = plan(nude(20.2, 23.8), nude(24.1, 26.8), ctx=heard())
+    (d,) = edl["decisions"]
+    assert types(d) == ["remove_segment"] and (d["start"], d["end"]) == (20, 27) and d["status"] == "approved"
+
+
+@pytest.mark.parametrize("change", ["dialogue", "pause in a conversation", "one model only", "unsure", "short part of the shot", "speech not checked", "fight", "story", "seen by a reviewer"])
+def test_nudity_is_blurred_when_the_shot_may_matter(change):
+    ctx, extra, kw = heard(), [], {}
+    signal = nude(20.2, 23.8)
+    if change == "dialogue":
+        ctx = heard(said(21, 23))
+    elif change == "pause in a conversation":
+        ctx = heard(said(17, 19.5), said(24.3, 26))
+    elif change == "one model only":
+        signal = nude(20.2, 23.8, sure=False)
+    elif change == "unsure":
+        signal = nude(20.2, 23.8, score=0.8)
+    elif change == "short part of the shot":
+        signal = nude(20.2, 21.5)
+    elif change == "speech not checked":
+        ctx = heard(status="not_run")
+    elif change == "fight":
+        extra = [sig("combat", 21, 22)]
+    elif change == "story":
+        signal = nude(20.2, 23.8, relevance="story")
+    else:
+        signal, kw = nude(20.2, 23.8), {"reviewed": [{"start": 20, "end": 24}]}
+    (d,) = plan(signal, *extra, ctx=ctx, **kw)["decisions"]
+    assert types(d) == ["blur_region"]
+
+
+def test_reviewer_can_have_a_nude_shot_removed_although_someone_speaks():
+    (d,) = plan(nude(20.2, 23.8, sure=False, relevance="none"), ctx=heard(said(21, 23)))["decisions"]
+    assert types(d) == ["remove_segment"] and (d["start"], d["end"]) == (20, 24)
+
+
+def test_long_nude_stretch_is_not_cut_on_nudity_alone():
+    ctx = Context(shots=[(0, 20), (20, 80)], coverage={"speech": {"status": "done"}})
+    (d,) = plan(nude(20.2, 79), ctx=ctx)["decisions"]
+    assert types(d) == ["blur_region"]
+
+
+def test_part_of_a_finding_outside_the_removed_shot_stays_hidden():
+    edl = plan(nude(19.5, 23.9), ctx=Context(shots=SHOTS, cues=[said(10, 19.4)], coverage={"speech": {"status": "done"}}))
+    assert [(types(d), d["end"]) for d in edl["decisions"]] == [(["blur_region"], 20), (["remove_segment"], 24)]
+
+
+def test_gore_is_hidden_for_now_when_uncertain_and_asked_about_without_a_place():
+    (d,) = plan(sig("gore", 10, 12, 0.6, regions=[BOX]))["decisions"]
+    assert d["status"] == "provisional" and types(d) == ["blur_region"]
+    (d,) = plan(sig("gore", 10, 12, 0.6))["decisions"]
+    assert d["status"] == "pending" and d["requires_review"]
+
+
+def test_story_card_time_follows_the_text_and_none_needs_no_card():
+    text = "During their conversation, they agreed to keep the discovery a secret and meet again the following morning."
+    card = {"start": 20, "end": 27, "text": text, "language": "en", "grounded_in": ["c21"]}
+    ctx = heard(said(21, 23), said(24.5, 26))
+    (d,) = plan(sig("explicit_sex", 20, 27), ctx=ctx, story_cards=[card])["decisions"]
+    assert d["story"]["card"]["seconds"] == pytest.approx(1.8 + len(text) / 15, abs=0.1) and not d["requires_review"]
+    (d,) = plan(sig("explicit_sex", 20, 27), ctx=ctx, story_cards=[{"start": 20, "end": 27, "none": "Only greetings are lost"}])["decisions"]
+    assert "card" not in d["story"] and not d["requires_review"] and d["status"] == "approved"
 
 
 def speech(start, end, score=0.97, certainty="strong", track=0, **ev):
