@@ -1,0 +1,525 @@
+"""Policy engine: observations (signals) in, edit decisions out.
+
+This is the only place where the content policy becomes edits, so every detector, agent and
+person gets the same behaviour. Nothing uncertain is dropped silently: it becomes a flagged
+decision or a note.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field, replace
+from typing import Callable, Sequence
+
+from .edl import new_edl
+from .errors import UsageError
+from .media import MediaInfo
+from .policy import Policy
+from .schema import schema_errors
+from .timeline import merge, overlap, subtract
+
+# (seed region, start, end) -> dense region that is safe to blur over the whole range. The seed's own
+# start and end are where the target was seen; the rest of the range is only a safety margin.
+Tracker = Callable[[dict, float, float], dict]
+
+VISUAL = {"visual", "agent", "manual"}
+
+
+@dataclass
+class Context:
+    """What the planner may know about the video besides the signals."""
+
+    shots: list[tuple[float, float]] = field(default_factory=list)
+    cues: list[dict] = field(default_factory=list)  # dialogue: {id, start, end, text, words?, track}
+    coverage: dict = field(default_factory=dict)
+    dropped: list[dict] = field(default_factory=list)
+    audio_tracks: list[int] | None = None
+    subtitle_tracks: list[int] | None = None
+    sidecars: list[str] | None = None
+    mask: Callable[[str], str] = lambda t: t  # hides profanity in text copied into the EDL
+
+
+def normalise_signals(docs: Sequence[dict]) -> tuple[list[dict], list[tuple[float, float]], list[dict]]:
+    """Validated signals, reviewed ranges and story cards from any number of signal documents."""
+    signals, reviewed, cards = [], [], []
+    for k, doc in enumerate(docs):
+        errors = schema_errors("signals", doc)
+        if errors:
+            raise UsageError(f"Signals document {k + 1} is invalid: {errors[0]}", errors=errors)
+        default = (doc.get("source") or {}).get("provider", "unknown")
+        for n, s in enumerate(doc["signals"]):
+            s = {"modality": "manual", "provider": default, **s}
+            s.setdefault("id", f"s{k}.{n}")
+            if s["end"] <= s["start"]:
+                raise UsageError(f"Signal {s['id']}: end must be after start")
+            signals.append(s)
+        reviewed += [(r["start"], r["end"]) for r in doc.get("reviewed", [])]
+        cards += doc.get("story_cards", [])
+    return signals, merge(reviewed), cards
+
+
+def build_edl(
+    info: MediaInfo,
+    policy: Policy,
+    signal_docs: Sequence[dict],
+    ctx: Context | None = None,
+    tracker: Tracker | None = None,
+) -> dict:
+    ctx = ctx or Context()
+    if ctx.audio_tracks is None:
+        ctx = replace(ctx, audio_tracks=[a.ordinal for a in info.audio])
+    edl = new_edl(info, policy)
+    signals, reviewed, cards = normalise_signals(signal_docs)
+    terms = sorted({t for doc in signal_docs for t in doc.get("profanity_terms", [])})
+    if terms:
+        edl["outputs"]["profanity_terms"] = terms
+    decisions: list[dict] = []
+
+    preserved = policy.preserved_labels
+    for s in signals:
+        if s["label"] in preserved and s["label"] != "safe":
+            edl["notes"].append(
+                {"kind": "preserved", "start": s["start"], "end": s["end"], "label": s["label"],
+                 "text": "Kept on purpose: ordinary action and minor injuries are not censored"}
+            )  # fmt: skip
+    for rule in policy.rules:
+        group = [s for s in signals if s["label"] in rule["labels"]]
+        if rule["id"] == "R6":
+            decisions += _profanity(group, rule, policy, edl["notes"])
+        else:
+            for cluster in _cluster(_after_review(group, reviewed), ctx.shots):
+                d = _visual_decision(cluster, rule, policy, ctx, reviewed, cards, info.duration, edl["notes"], tracker)
+                if d:
+                    decisions.append(d)
+
+    decisions.sort(key=lambda d: (d["start"], d["end"]))
+    for n, d in enumerate(decisions, 1):
+        d["id"] = f"d{n:04d}"
+    edl["decisions"] = decisions
+    edl["coverage"] = dict(ctx.coverage)
+    for name in ("audio_tracks", "subtitle_tracks", "sidecars"):
+        if getattr(ctx, name) is not None:
+            edl["outputs"][name] = getattr(ctx, name)
+    edl["outputs"]["dropped"] = list(ctx.dropped)
+    _story_budget(edl, policy, info.duration)
+    return edl
+
+
+# --- visual and scene rules (R1-R5) ---
+
+
+BLINK = 2.0  # a detector that loses something for up to this long within one shot most likely blinked
+PAUSE = 1.0  # seconds: shorter pauses in a conversation belong to it
+
+
+def _cluster(group: list[dict], shots: Sequence[tuple[float, float]] = (), gap: float = 0.75) -> list[list[dict]]:
+    out: list[list[dict]] = []
+    end = -1e9
+    for s in sorted(group, key=lambda s: s["start"]):
+        if out and (s["start"] <= end + gap or (_model_only(s) and _model_only(out[-1][-1]) and _same_shot(end, s["start"], shots))):
+            out[-1].append(s)
+        else:
+            out.append([s])
+            end = -1e9
+        end = max(end, s["end"])
+    return out
+
+
+def _same_shot(a: float, b: float, shots: Sequence[tuple[float, float]]) -> bool:
+    return b - a <= BLINK and any(x - 0.02 <= a and b <= y + 0.02 for x, y in shots)
+
+
+def _blinks(cluster: list[dict], shots: Sequence[tuple[float, float]]) -> list[tuple[float, float]]:
+    """Gaps between two sightings by a detector in one shot. What was there before and after was there in between."""
+    seen = merge([(s["start"], s["end"]) for s in cluster if _model_only(s)])
+    return [(a, b) for (_, a), (b, _) in zip(seen, seen[1:]) if _same_shot(a, b, shots)]
+
+
+def _reach(own: tuple[float, float], span: tuple[float, float], blinks: list[tuple[float, float]]) -> tuple[float, float]:
+    """span, extended over the gaps that begin or end where the sighting own does."""
+    a, b = span
+    for g0, g1 in blinks:
+        if own[0] < g0 <= own[1] + 0.02:
+            b = max(b, g1)
+        if own[0] - 0.02 <= g1 < own[1]:
+            a = min(a, g0)
+    return a, b
+
+
+def _model_only(s: dict) -> bool:
+    return s["modality"] in ("visual", "audio")
+
+
+def _looked_at(s: dict, reviewed: list[tuple[float, float]]) -> bool:
+    """The whole finding was reviewed. A part that nobody saw keeps the finding open."""
+    return sum(overlap((s["start"], s["end"]), r) for r in reviewed) >= (s["end"] - s["start"]) - 0.02
+
+
+def _after_review(group: list[dict], reviewed: list[tuple[float, float]]) -> list[dict]:
+    """Where an agent or person looked and gave their own finding, it replaces the model's rough one."""
+    own = [(s["start"], s["end"]) for s in group if not _model_only(s)]
+    return [s for s in group if not (_model_only(s) and _looked_at(s, reviewed) and any(overlap((s["start"], s["end"]), o) > 0 for o in own))]
+
+
+def _confidence(cluster: list[dict]) -> float:
+    """Best single score, plus a little when independent kinds of evidence agree."""
+    best = max(s["score"] for s in cluster)
+    kinds = {(s["modality"], s.get("provider")) for s in cluster if s["score"] >= 0.4}
+    return round(min(0.99, best + 0.04 * (len(kinds) - 1)) if len(kinds) > 1 else best, 4)
+
+
+def _visual_decision(
+    cluster: list[dict],
+    rule: dict,
+    policy: Policy,
+    ctx: Context,
+    reviewed: list[tuple[float, float]],
+    cards: list[dict],
+    duration: float,
+    notes: list[dict],
+    tracker: Tracker | None,
+) -> dict | None:
+    confidence = _confidence(cluster)
+    start, end = min(s["start"] for s in cluster), max(s["end"] for s in cluster)
+    label = max(cluster, key=lambda s: s["score"])["label"]
+    if confidence < rule["thresholds"]["review"]:
+        notes.append(
+            {"kind": "below_threshold", "start": round(start, 3), "end": round(end, 3), "label": label,
+             "score": confidence, "text": f"Weak {label} signal under the review threshold of {rule['id']}; not edited"}
+        )  # fmt: skip
+        return None
+
+    reasons: list[str] = []
+    certain = confidence >= rule["thresholds"]["apply"]
+    template = rule["actions"]
+    status = "approved"
+    if not certain:
+        mode = rule["on_uncertain"]["mode"]
+        status = "pending" if mode == "flag_only" else "provisional"
+        if mode == "apply_provisional":
+            template = rule["on_uncertain"]["actions"]
+        reasons.append(f"confidence {confidence:.2f} is below the {rule['thresholds']['apply']:.2f} needed to act on its own")
+
+    s, e = _pad((start, end), rule, ctx.shots, duration)
+    removing = any(a["type"] == "remove_segment" for a in template)
+    if removing:
+        s, e = _snap(s, e, ctx.shots, next(a for a in template if a["type"] == "remove_segment"))
+
+    decision: dict = {
+        "id": "",
+        "start": round(s, 4),
+        "end": round(min(e, duration), 4),
+        "category": label if rule["id"] != "R2" else "intimate_scene",
+        "policy_rule": rule["id"],
+        "actions": [],
+        "confidence": confidence,
+        "requires_review": False,
+        "status": status,
+        "locked": bool(rule.get("mandatory")),
+        "reason": f"{rule['id']} {rule['title']}: {label}",
+        "signals": [x["id"] for x in cluster],
+        "evidence": {
+            "sources": sorted({f"{x['modality']}:{x.get('provider', '?')}" for x in cluster}),
+            **({"notes": [x["note"] for x in cluster if x.get("note")][:5]} if any(x.get("note") for x in cluster) else {}),
+        },
+    }
+    for a in template:
+        decision["actions"] += _actions(a, cluster, rule, policy, ctx, s, e, tracker, reasons)
+    if not decision["actions"] and all(x["modality"] == "audio" or x["label"] == "intimate_audio" for x in cluster):
+        notes.append({"kind": "dialogue_kept", "start": decision["start"], "end": decision["end"], "label": label,
+                      "text": "Intimate sound overlaps continuous dialogue; nothing was muted. Listen and set a range if needed"})  # fmt: skip
+        return None
+    if not decision["actions"]:
+        # The policy only allows a localised blur here (R4) and nothing says where it goes.
+        decision["actions"] = [{"type": "blur_full"}]
+        decision["status"] = "pending"
+        reasons.append("no region was located; give a region or approve a full-frame blur")
+
+    if removing:
+        _story(decision, rule, ctx, cards, reasons)
+    decision["requires_review"] = bool(reasons)
+
+    # An agent or person who looked at this range and did not confirm it has the last word on
+    # purely model-made findings. Mandatory rules are not affected.
+    if all(_model_only(x) and _looked_at(x, reviewed) for x in cluster) and not rule.get("mandatory"):
+        decision["status"], decision["requires_review"] = "rejected", False
+        decision["review"] = {"reasons": reasons, "resolved_by": "agent_review", "note": "Range reviewed, finding not confirmed"}
+    elif reasons:
+        decision["review"] = {"reasons": reasons}
+    return decision
+
+
+def _pad(span: tuple[float, float], rule: dict, shots: list[tuple[float, float]], duration: float) -> tuple[float, float]:
+    """Safety margin in time. It stops at a hard cut: beyond it is another picture."""
+    pad = rule.get("padding", {})
+    s, e = max(0.0, span[0] - pad.get("before", 0.0)), min(duration, span[1] + pad.get("after", 0.0))
+    for a, b in shots:
+        if a - 0.02 <= span[0] < b - 0.02:
+            s = max(s, min(a, span[0]))
+        if a + 0.02 < span[1] <= b + 0.02:
+            e = min(e, max(b, span[1]))
+    return s, e
+
+
+def _snap(s: float, e: float, shots: list[tuple[float, float]], action: dict) -> tuple[float, float]:
+    """Move cut points out to the shot boundaries when they are close enough."""
+    if action.get("snap", "shot") == "none" or not shots:
+        return s, e
+    limit = action.get("max_snap", 6.0)
+    for a, b in shots:
+        if a <= s < b and s - a <= limit:
+            s = a
+            break
+    for a, b in shots:
+        if a < e <= b and b - e <= limit:
+            e = b
+            break
+    return s, e
+
+
+def _actions(a, cluster, rule, policy, ctx, s, e, tracker, reasons) -> list[dict]:
+    kind = a["type"]
+    blur = policy.defaults["blur"]
+    if kind == "blur_full":
+        return [{"type": kind, "style": blur["style"], "strength": blur["strength"]}]
+    seen = [sig for sig in cluster if sig["modality"] != "audio" and sig["label"] != "intimate_audio"]
+    if kind == "blur_region" and seen:
+        cluster = seen
+        regions = []
+        located: list[tuple[float, float]] = []  # where a visible region was given
+        blinks = _blinks(cluster, ctx.shots)
+        for sig in cluster:
+            for region in sig.get("regions", []):
+                if not _on_screen(region):
+                    continue
+                seed = {**region, "shape": region.get("shape") or a.get("shape") or blur["shape"]}
+                own = max(sig["start"], region.get("start", 0.0)), min(sig["end"], region.get("end", 1e9))
+                if own[1] <= own[0]:
+                    continue
+                located.append(own)
+                a0, a1 = _reach(own, _pad(own, rule, ctx.shots, e), blinks)
+                if not seed.get("tracked") and tracker:
+                    seed = tracker({**seed, "start": round(own[0], 4), "end": round(own[1], 4)}, a0, a1)
+                seed = pad_region(seed, a.get("padding", blur["padding"]))
+                if seed.get("lost"):
+                    reasons.append("tracking was lost for part of the range; the blur was widened there")
+                regions.append(seed)
+        seen_at = merge([(sig["start"], sig["end"]) for sig in cluster])
+        for u0, u1 in subtract(seen_at, located) if regions else []:
+            # Something was seen here but nobody said where: hide the whole frame, or ask when the rule forbids that.
+            if u1 - u0 <= 0.02:
+                continue
+            if a.get("fallback", "blur_full") == "flag":
+                reasons.append(f"nothing was located between {u0:.2f} s and {u1:.2f} s, so that part is not blurred")
+                continue
+            alone = [g for g in blinks if not any(own[0] < g[0] <= own[1] + 0.02 or own[0] - 0.02 <= g[1] < own[1] for own in located)]
+            f0, f1 = _reach((u0, u1), _pad((u0, u1), rule, ctx.shots, e), alone)
+            full = {"start": round(f0, 4), "end": round(f1, 4), "shape": "rect", "tracked": True}
+            regions.append({**full, "keyframes": [{"t": full["start"], "box": [0, 0, 1, 1]}]})
+        if regions:
+            return [{"type": kind, "regions": regions, "style": blur["style"], "strength": blur["strength"], "feather": blur["feather"]}]
+        if a.get("fallback", "blur_full") == "flag":
+            return []
+        return [{"type": "blur_full", "style": blur["style"], "strength": blur["strength"], "note": "no region was located"}]
+    if kind == "mute_audio":
+        if policy.rule("R1") is rule or not a.get("keep_safe_dialogue"):
+            return [{"type": kind, "mode": "mute", "audio_tracks": "all"}]
+        return _mute_around_speech(cluster, ctx, s, e, reasons)
+    return [{"type": kind}] if kind != "blur_region" else []  # sound alone never blurs the picture
+
+
+def _on_screen(region: dict) -> bool:
+    """Whether any part of the region is ever inside the picture."""
+    for k in region["keyframes"]:
+        x, y, w, h = k["box"]
+        if overlap((x, x + w), (0.0, 1.0)) * overlap((y, y + h), (0.0, 1.0)) > 1e-5:
+            return True
+    return False
+
+
+def _mute_around_speech(cluster: list[dict], ctx: Context, s: float, e: float, reasons: list[str]) -> list[dict]:
+    """Rule 2: silence the intimate sound, keep unrelated speech audible.
+
+    Each audio track is judged by its own transcript. Without one there is no way to tell sound
+    and speech apart, so the track is muted completely. When people talk through a scene that only
+    looks intimate, the short pauses between their lines stay: muting each makes the background stutter.
+    """
+    own = {c.get("track") for c in ctx.cues}
+    heard = {x["audio_track"] for x in cluster if x["label"] == "intimate_audio" and x.get("audio_track") is not None}
+    only_sound = all(x["label"] == "intimate_audio" for x in cluster)
+    talking = all(x["label"] == "intimacy" for x in cluster)
+    plans: dict[tuple, list[int]] = {}
+    for t in ctx.audio_tracks or []:
+        if only_sound and heard and t not in heard:
+            continue
+        # Subtitle cues belong to no track. They stand in where the track itself was not transcribed.
+        cues = [c for c in ctx.cues if c.get("track") == (t if t in own else None)]
+        speech = [(w0 - 0.12, w1 + 0.15) for w0, w1 in _speech(cues, s, e)]
+        quiet = [(a, b) for a, b in subtract([(s, e)], speech) if b - a > (PAUSE if talking and a > s and b < e else 0.25)] if speech else [(s, e)]
+        if not quiet and any(x["label"] == "intimate_audio" and x.get("audio_track") in (None, t) for x in cluster):
+            reasons.append(f"intimate sound overlaps continuous dialogue on audio track {t}; nothing was muted there")
+        if quiet:
+            plans.setdefault(tuple((round(x, 3), round(y, 3)) for x, y in quiet), []).append(t)
+    out = []
+    for ranges, tracks in plans.items():
+        every = len(tracks) == len(ctx.audio_tracks or [])
+        whole = len(ranges) == 1 and ranges[0] == (round(s, 3), round(e, 3))
+        out.append({"type": "mute_audio", "mode": "mute", "audio_tracks": "all" if every else tracks,
+                    **({} if whole else {"ranges": [list(r) for r in ranges]})})  # fmt: skip
+    return out
+
+
+def _speech(cues: list[dict], s: float, e: float) -> list[tuple[float, float]]:
+    spans = []
+    for c in cues:
+        if overlap((c["start"], c["end"]), (s, e)) <= 0:
+            continue
+        words = c.get("words")
+        spans += [(w["start"], w["end"]) for w in words] if words else [(c["start"], c["end"])]
+    return merge(spans, gap=0.35)
+
+
+def pad_region(region: dict, pad: float) -> dict:
+    """Grow every box by a fraction of its size on each side."""
+    keys = []
+    for k in region["keyframes"]:
+        x, y, w, h = k["box"]
+        x0, y0, x1, y1 = (min(1.25, max(-0.25, v)) for v in (x - w * pad, y - h * pad, x + w * (1 + pad), y + h * (1 + pad)))
+        keys.append({"t": round(k["t"], 4), "box": [round(v, 5) for v in (x0, y0, max(0.001, x1 - x0), max(0.001, y1 - y0))]})
+    return {**region, "keyframes": keys}
+
+
+def _story(decision: dict, rule: dict, ctx: Context, cards: list[dict], reasons: list[str]) -> None:
+    """R1 + R7: what the viewer loses with the cut, and whether a story card is needed."""
+    span = (decision["start"], decision["end"])
+    lost = [c for c in ctx.cues if overlap((c["start"], c["end"]), span) > 0.2 and c.get("text", "").strip()]
+    story: dict = {
+        "dialogue": [
+            {"cue": c.get("id"), "start": round(c["start"], 2), "end": round(c["end"], 2), "text": ctx.mask(c["text"])[:240]} for c in lost[:40]
+        ]
+    }
+    known = ctx.coverage.get("speech", {}).get("status") == "done" or ctx.coverage.get("subtitles", {}).get("status") == "done"
+    card = next((c for c in cards if overlap((c["start"], c["end"]), span) > 0), None)
+    if card:
+        story["card"] = {k: card[k] for k in ("text", "language", "grounded_in", "keep_dialogue") if k in card}
+        story["card"]["text"] = ctx.mask(card["text"])
+        story["card"]["seconds"] = rule.get("story", {}).get("card_seconds", 5.0)
+        story["impact"] = "possible"
+        unsupported = not card.get("grounded_in") and not card.get("keep_dialogue")
+        if unsupported:
+            reasons.append("the story card names no supporting dialogue (grounded_in); confirm that it is accurate")
+        if len(card["text"].split()) > rule.get("story", {}).get("max_words", 45):
+            reasons.append("the story card is longer than the policy allows")
+    elif lost:
+        story["impact"] = "possible"
+        reasons.append(f"{len(lost)} line(s) of dialogue are removed; add a story card if the plot needs them, or approve without one")
+    else:
+        story["impact"] = "none" if known else "unknown"
+        if not known:
+            reasons.append("dialogue was not analysed, so lost story information cannot be ruled out")
+    decision["story"] = story
+
+
+# --- language (R6) ---
+
+
+def _profanity(group: list[dict], rule: dict, policy: Policy, notes: list[dict]) -> list[dict]:
+    """One decision per spoken word or phrase, and one per subtitle cue not covered by speech."""
+    out: list[dict] = []
+    pad, fade = rule.get("padding", {}), policy.defaults["mute"]["fade"]
+    spoken = sorted((s for s in group if s["modality"] != "subtitle"), key=lambda s: s["start"])
+    written = [s for s in group if s["modality"] == "subtitle"]
+    for s in spoken:
+        ev = s.get("evidence", {})
+        if s["score"] < rule["thresholds"]["review"]:
+            notes.append(
+                {"kind": "below_threshold", "start": s["start"], "end": s["end"], "label": "profanity", "score": s["score"],
+                 "text": f"Barely recognised {ev.get('masked', 'word')}; not censored. Listen to this moment"}
+            )  # fmt: skip
+            continue
+        sure = s["score"] >= rule["thresholds"]["apply"]
+        reasons = []
+        if ev.get("timing") == "estimated":
+            reasons.append("position estimated from the subtitle; speech recognition did not hear the word, check the timing")
+        elif not sure:
+            why = "ambiguous word" if ev.get("certainty") == "unsure" else f"low recognition confidence {s['score']:.2f}"
+            reasons.append(f"{why}: censored to be safe, confirm it")
+        start, end = max(0.0, s["start"] - pad.get("before", 0.06)), s["end"] + pad.get("after", 0.08)
+        # Padding may use the silence next to the word but only a sliver of its neighbours. Recognisers
+        # place words some 60 ms early, so without exact edges the end needs more room than the start.
+        early, late = (0.02, 0.02) if ev.get("edges") == "forced" else (0.0, 0.07)
+        if ev.get("prev_end") is not None:
+            start = max(start, min(s["start"], ev["prev_end"] - early))
+        if ev.get("next_start") is not None:
+            end = min(end, max(s["end"], ev["next_start"] + late))
+        mode = rule["language"]["default_mode"]
+        chosen = _censor_mode(s, ev) if mode == "auto" else mode
+        track = s.get("audio_track")
+        out.append(
+            {
+                "id": "",
+                "start": round(start, 4),
+                "end": round(end, 4),
+                "category": "profanity",
+                "policy_rule": rule["id"],
+                "actions": [
+                    {"type": "mute_audio", "mode": chosen, "audio_tracks": "all" if track is None else [track], "fade": fade},
+                    {"type": "mask_subtitle"},
+                ],
+                "confidence": round(s["score"], 4),
+                "requires_review": bool(reasons),
+                "status": "provisional" if reasons else "approved",
+                "locked": sure and ev.get("certainty") != "unsure",
+                "reason": f"{rule['id']} {rule['title']}: {ev.get('category', 'profanity')}",
+                "signals": [s["id"]],
+                "evidence": {k: v for k, v in ev.items() if k in ("masked", "category", "certainty", "language", "timing")},
+                **({"review": {"reasons": reasons}} if reasons else {}),
+            }
+        )
+    for s in written:
+        ev = s.get("evidence", {})
+        unsure = s["score"] < rule["thresholds"]["apply"]
+        out.append(
+            {
+                "id": "",
+                "start": round(s["start"], 4),
+                "end": round(s["end"], 4),
+                "category": "profanity",
+                "policy_rule": rule["id"],
+                "actions": [{"type": "mask_subtitle", "source": s.get("subtitle", {})}],
+                "confidence": round(s["score"], 4),
+                "requires_review": unsure,
+                "status": "provisional" if unsure else "approved",
+                "locked": not unsure,
+                "reason": f"{rule['id']} {rule['title']}: subtitle text",
+                "signals": [s["id"]],
+                "evidence": {k: v for k, v in ev.items() if k in ("masked", "category", "certainty", "language")},
+                **({"review": {"reasons": ["ambiguous word: masked to be safe, confirm it"]}} if unsure else {}),
+            }
+        )
+    return out
+
+
+def _censor_mode(s: dict, ev: dict) -> str:
+    """Beep or mute, decided per word.
+
+    A gap in the middle of running speech sounds like a dropout, so it gets a beep. A word next
+    to a pause can be muted without anyone noticing, which protects the mood of quiet scenes.
+    """
+    before = s["start"] - ev["prev_end"] if ev.get("prev_end") is not None else 9.0
+    after = ev["next_start"] - s["end"] if ev.get("next_start") is not None else 9.0
+    return "beep" if before < 0.2 and after < 0.2 and s["end"] - s["start"] >= 0.18 else "mute"
+
+
+def _story_budget(edl: dict, policy: Policy, duration: float) -> None:
+    removed = merge([(d["start"], d["end"]) for d in edl["decisions"] if d["status"] == "approved" and d["actions"][0]["type"] == "remove_segment"])
+    total = sum(e - s for s, e in removed)
+    limit = policy.data["story_preservation"].get("max_removed_fraction", 1.0)
+    if total > limit * duration:
+        edl["notes"].append(
+            {"kind": "story_budget", "text": f"Cuts remove {total:.0f} s ({total / duration:.0%}), above the {limit:.0%} the policy "
+             "considers compatible with story preservation. Review the cuts before rendering."}
+        )  # fmt: skip
+        for d in edl["decisions"]:
+            if d["actions"][0]["type"] == "remove_segment" and d["status"] == "approved":
+                d["requires_review"] = True
+                d.setdefault("review", {}).setdefault("reasons", []).append("total length of cuts is above the policy budget")

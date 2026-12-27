@@ -1,0 +1,504 @@
+{
+  "version": "1.0",
+  "policy_version": "1.0.0",
+  "policy": {
+    "id": "purecut-default",
+    "version": "1.0.0",
+    "sha256": "7f50e7f574168bf92c7915bf55948dc26083a821beab2185d579f65e86f3493c"
+  },
+  "source": {
+    "path": "demo.mp4",
+    "fingerprint": "74051d939274afdd24fb093488e402ac",
+    "size": 608869,
+    "duration": 16.0,
+    "fps": "24/1",
+    "width": 640,
+    "height": 360
+  },
+  "generator": {
+    "tool": "purecut",
+    "version": "0.1.0",
+    "created": "2026-12-27T00:03:18+00:00"
+  },
+  "coverage": {
+    "visual": {
+      "status": "not_run",
+      "detail": "No picture model was used"
+    },
+    "speech": {
+      "status": "not_run",
+      "detail": "No speech recognition model was used"
+    },
+    "intimate_audio": {
+      "status": "not_run",
+      "detail": "No local model; sound is muted together with intimate pictures"
+    },
+    "subtitles": {
+      "status": "done"
+    },
+    "agent_review": {
+      "status": "not_run",
+      "detail": "Nobody has looked at the findings yet"
+    }
+  },
+  "outputs": {
+    "audio_tracks": [
+      0
+    ],
+    "subtitle_tracks": [],
+    "sidecars": [
+      "demo.en.srt"
+    ],
+    "dropped": []
+  },
+  "decisions": [
+    {
+      "id": "d0001",
+      "start": 0.7,
+      "end": 7.3,
+      "category": "nudity",
+      "policy_rule": "R3",
+      "actions": [
+        {
+          "type": "blur_region",
+          "regions": [
+            {
+              "keyframes": [
+                {
+                  "t": 0.7,
+                  "box": [
+                    0.09044,
+                    0.35513,
+                    0.21912,
+                    0.38974
+                  ]
+                },
+                {
+                  "t": 0.7833,
+                  "box": [
+                    0.09044,
+                    0.35513,
+                    0.21912,
+                    0.38974
+                  ]
+                },
+                {
+                  "t": 0.95,
+                  "box": [
+                    0.11415,
+                    0.39787,
+                    0.17356,
+                    0.30871
+                  ]
+                },
+                {
+                  "t": 1.075,
+                  "box": [
+                    0.13472,
+                    0.44353,
+                    0.14701,
+                    0.26146
+                  ]
+                },
+                {
+                  "t": 1.4083,
+                  "box": [
+                    0.16815,
+                    0.52835,
+                    0.1478,
+                    0.26368
+                  ]
+                },
+                {
+                  "t": 1.5333,
+                  "box": [
+                    0.18059,
+                    0.55456,
+                    0.14809,
+                    0.26267
+                  ]
+                },
+                {
+                  "t": 1.6583,
+                  "box": [
+                    0.19308,
+                    0.57467,
+                    0.14815,
+                    0.26202
+                  ]
+                },
+                {
+                  "t": 1.8667,
+                  "box": [
+                    0.21412,
+                    0.59458,
+                    0.14741,
+                    0.26444
+                  ]
+                },
+                {
+                  "t": 1.9917,
+                  "box": [
+                    0.2266,
+                    0.59793,
+                    0.14746,
+                    0.26371
+                  ]
+                },
+                {
+                  "t": 2.1167,
+                  "box": [
+                    0.23911,
+                    0.59457,
+                    0.14746,
+                    0.26456
+                  ]
+                },
+                {
+                  "t": 2.325,
+                  "box": [
+                    0.25953,
+                    0.57486,
+                    0.14786,
+                    0.26162
+                  ]
+                },
+                {
+                  "t": 2.5333,
+                  "box": [
+                    0.2808,
+                    0.53821,
+                    0.1476,
+                    0.26172
+                  ]
+                },
+                {
+                  "t": 2.7833,
+                  "box": [
+                    0.30588,
+                    0.47786,
+                    0.14728,
+                    0.26052
+                  ]
+                },
+                {
+                  "t": 3.2833,
+                  "box": [
+                    0.35604,
+                    0.33926,
+                    0.1471,
+                    0.26155
+                  ]
+                },
+                {
+                  "t": 3.5333,
+                  "box": [
+                    0.38077,
+                    0.28275,
+                    0.1479,
+                    0.26307
+                  ]
+                },
+                {
+                  "t": 3.7417,
+                  "box": [
+                    0.40155,
+                    0.25125,
+                    0.14796,
+                    0.26525
+                  ]
+                },
+                {
+                  "t": 3.9917,
+                  "box": [
+                    0.42347,
+                    0.23725,
+                    0.15198,
+                    0.26461
+                  ]
+                },
+                {
+                  "t": 4.0,
+                  "box": [
+                    0.42488,
+                    0.23712,
+                    0.15215,
+                    0.26496
+                  ]
+                },
+                {
+                  "t": 4.25,
+                  "box": [
+                    0.45077,
+                    0.25128,
+                    0.14802,
+                    0.26531
+                  ]
+                },
+                {
+                  "t": 4.4583,
+                  "box": [
+                    0.47163,
+                    0.28272,
+                    0.14786,
+                    0.26309
+                  ]
+                },
+                {
+                  "t": 4.7083,
+                  "box": [
+                    0.49696,
+                    0.33913,
+                    0.14731,
+                    0.26194
+                  ]
+                },
+                {
+                  "t": 5.2083,
+                  "box": [
+                    0.54667,
+                    0.47778,
+                    0.14784,
+                    0.2616
+                  ]
+                },
+                {
+                  "t": 5.4583,
+                  "box": [
+                    0.57102,
+                    0.53812,
+                    0.14867,
+                    0.26366
+                  ]
+                },
+                {
+                  "t": 5.6667,
+                  "box": [
+                    0.59179,
+                    0.57502,
+                    0.14903,
+                    0.26374
+                  ]
+                },
+                {
+                  "t": 5.9167,
+                  "box": [
+                    0.61656,
+                    0.59754,
+                    0.14901,
+                    0.2642
+                  ]
+                },
+                {
+                  "t": 6.125,
+                  "box": [
+                    0.6375,
+                    0.59614,
+                    0.14797,
+                    0.26545
+                  ]
+                },
+                {
+                  "t": 6.375,
+                  "box": [
+                    0.66233,
+                    0.57067,
+                    0.1476,
+                    0.26296
+                  ]
+                },
+                {
+                  "t": 6.5833,
+                  "box": [
+                    0.68272,
+                    0.53135,
+                    0.14753,
+                    0.26326
+                  ]
+                },
+                {
+                  "t": 6.875,
+                  "box": [
+                    0.71237,
+                    0.45875,
+                    0.14604,
+                    0.26044
+                  ]
+                },
+                {
+                  "t": 7.0,
+                  "box": [
+                    0.70559,
+                    0.41258,
+                    0.17391,
+                    0.30934
+                  ]
+                },
+                {
+                  "t": 7.2083,
+                  "box": [
+                    0.67681,
+                    0.35753,
+                    0.23273,
+                    0.41396
+                  ]
+                },
+                {
+                  "t": 7.2917,
+                  "box": [
+                    0.67681,
+                    0.35753,
+                    0.23273,
+                    0.41396
+                  ]
+                }
+              ],
+              "shape": "ellipse",
+              "start": 0.7,
+              "end": 7.3,
+              "tracked": true
+            }
+          ],
+          "style": "blur",
+          "strength": 1.0,
+          "feather": 0.12
+        }
+      ],
+      "confidence": 0.95,
+      "requires_review": false,
+      "status": "approved",
+      "locked": false,
+      "reason": "R3 Nudity: nudity",
+      "signals": [
+        "disc"
+      ],
+      "evidence": {
+        "sources": [
+          "manual:demo"
+        ]
+      }
+    },
+    {
+      "id": "d0002",
+      "start": 2.5,
+      "end": 4.0,
+      "category": "profanity",
+      "policy_rule": "R6",
+      "actions": [
+        {
+          "type": "mask_subtitle",
+          "source": {
+            "source": "file:demo.en.srt",
+            "cue": "2"
+          }
+        }
+      ],
+      "confidence": 0.97,
+      "requires_review": false,
+      "status": "approved",
+      "locked": true,
+      "reason": "R6 Mandatory profanity filtering: subtitle text",
+      "signals": [
+        "s-file:demo.en.srt-2-0"
+      ],
+      "evidence": {
+        "masked": "d***",
+        "category": "curse",
+        "certainty": "strong",
+        "language": "en"
+      }
+    },
+    {
+      "id": "d0003",
+      "start": 3.44,
+      "end": 3.98,
+      "category": "profanity",
+      "policy_rule": "R6",
+      "actions": [
+        {
+          "type": "mute_audio",
+          "mode": "mute",
+          "audio_tracks": [
+            0
+          ],
+          "fade": 0.012
+        },
+        {
+          "type": "mask_subtitle"
+        }
+      ],
+      "confidence": 0.97,
+      "requires_review": false,
+      "status": "approved",
+      "locked": true,
+      "reason": "R6 Mandatory profanity filtering: curse",
+      "signals": [
+        "word"
+      ],
+      "evidence": {
+        "certainty": "strong",
+        "category": "curse",
+        "masked": "d***"
+      }
+    },
+    {
+      "id": "d0004",
+      "start": 8.0,
+      "end": 12.0,
+      "category": "explicit_sex",
+      "policy_rule": "R1",
+      "actions": [
+        {
+          "type": "remove_segment"
+        }
+      ],
+      "confidence": 0.93,
+      "requires_review": false,
+      "status": "approved",
+      "locked": false,
+      "reason": "R1 Explicit sexual scenes: explicit_sex",
+      "signals": [
+        "shot3"
+      ],
+      "evidence": {
+        "sources": [
+          "manual:demo"
+        ],
+        "notes": [
+          "Stand-in for a scene to remove"
+        ]
+      },
+      "story": {
+        "dialogue": [
+          {
+            "cue": "file:demo.en.srt#3",
+            "start": 8.5,
+            "end": 10.0,
+            "text": "She leaves for the station."
+          }
+        ],
+        "card": {
+          "text": "She leaves for the station.",
+          "language": "en",
+          "grounded_in": [
+            "demo.en.srt#3"
+          ],
+          "seconds": 5.0
+        },
+        "impact": "possible"
+      },
+      "review": {
+        "reasons": [
+          "total length of cuts is above the policy budget"
+        ],
+        "resolved_by": "demo"
+      }
+    }
+  ],
+  "notes": [
+    {
+      "kind": "story_budget",
+      "text": "Cuts remove 4 s (25%), above the 12% the policy considers compatible with story preservation. Review the cuts before rendering."
+    }
+  ]
+}

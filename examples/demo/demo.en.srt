@@ -1,0 +1,15 @@
+1
+00:00:00,500 --> 00:00:02,000
+A shape crosses the screen.
+
+2
+00:00:02,500 --> 00:00:04,000
+Get that damn disc!
+
+3
+00:00:08,500 --> 00:00:10,000
+She leaves for the station.
+
+4
+00:00:13,000 --> 00:00:15,000
+The end.

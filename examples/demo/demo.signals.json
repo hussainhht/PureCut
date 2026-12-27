@@ -1,0 +1,95 @@
+{
+  "version": "1.0",
+  "source": {
+    "provider": "demo",
+    "note": "Simulated findings on synthetic shapes"
+  },
+  "reviewed": [],
+  "story_cards": [
+    {
+      "start": 8.0,
+      "end": 12.0,
+      "text": "She leaves for the station.",
+      "language": "en",
+      "grounded_in": [
+        "demo.en.srt#3"
+      ]
+    }
+  ],
+  "signals": [
+    {
+      "id": "disc",
+      "label": "nudity",
+      "start": 1.0,
+      "end": 7.0,
+      "score": 0.95,
+      "modality": "manual",
+      "regions": [
+        {
+          "keyframes": [
+            {
+              "t": 1.0,
+              "box": [
+                0.1494,
+                0.46,
+                0.1012,
+                0.18
+              ]
+            },
+            {
+              "t": 3.0,
+              "box": [
+                0.3494,
+                0.46,
+                0.1012,
+                0.18
+              ]
+            },
+            {
+              "t": 5.0,
+              "box": [
+                0.5494,
+                0.46,
+                0.1012,
+                0.18
+              ]
+            },
+            {
+              "t": 6.9,
+              "box": [
+                0.7394,
+                0.4882,
+                0.1012,
+                0.18
+              ]
+            }
+          ],
+          "shape": "ellipse"
+        }
+      ]
+    },
+    {
+      "id": "word",
+      "label": "profanity",
+      "start": 3.5,
+      "end": 3.9,
+      "score": 0.97,
+      "modality": "speech",
+      "audio_track": 0,
+      "evidence": {
+        "certainty": "strong",
+        "category": "curse",
+        "masked": "d***"
+      }
+    },
+    {
+      "id": "shot3",
+      "label": "explicit_sex",
+      "start": 8.4,
+      "end": 11.5,
+      "score": 0.93,
+      "modality": "manual",
+      "note": "Stand-in for a scene to remove"
+    }
+  ]
+}

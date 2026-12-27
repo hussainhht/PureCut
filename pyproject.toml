@@ -1,0 +1,41 @@
+[build-system]
+requires = ["hatchling>=1.25"]
+build-backend = "hatchling.build"
+
+[project]
+name = "purecut"
+version = "0.1.0"
+description = "Local-first, provider-independent video content filtering engine and Agent Skill"
+readme = "README.md"
+requires-python = ">=3.11"
+license = "Apache-2.0"
+license-files = ["LICENSE", "THIRD_PARTY_NOTICES.md"]
+keywords = ["video", "content-filter", "agent-skill", "ffmpeg", "family-friendly"]
+dependencies = [
+  "numpy>=1.26",
+  "opencv-python-headless>=4.9",
+  "jsonschema>=4.21",
+  "pysubs2>=1.7",
+]
+
+[project.optional-dependencies]
+speech = ["faster-whisper>=1.1"]
+vision = ["onnxruntime>=1.18", "tokenizers>=0.19"]
+all = ["purecut[speech,vision]"]
+dev = ["pytest>=8", "pytest-xdist>=3.5", "skills-ref>=0.1.1"]
+
+[project.scripts]
+purecut = "purecut.cli:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/purecut"]
+
+[tool.hatch.build.targets.wheel.force-include]
+"skills" = "purecut/_skills"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = [
+  "models: needs downloaded AI models (run with --run-models)",
+  "filmcraft: needs filmcraft-cli",
+]

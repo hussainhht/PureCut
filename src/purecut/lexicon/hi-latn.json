@@ -1,0 +1,11 @@
+{
+ "language": "hi-latn",
+ "version": "1.0.0",
+ "note": "Hindi written in Latin letters. Forms that are also names or words of other languages (Lund, Randi, sala, gand, mut) need a Hindi neighbour.",
+ "entries": [
+  {"f": ["madarchod", "maderchod", "madarchodh", "madrchod", "behenchod", "bhenchod", "bhanchod", "bahenchod", "benchod", "behanchod", "betichod", "chutiya", "chutiye", "chutiyo", "chootiya", "chootia", "chutiyapa", "chutiyagiri", "bhosdi", "bhosda", "bhosadi", "bhosdike", "bhosadike", "bhonsdi", "bakchod", "haramza", "haramkhor", "gaandu", "gaandfat", "jhaantu"], "m": "infix", "c": "obscenity", "k": "strong"},
+  {"f": ["chod", "chodu", "chodna", "chodne", "chudai", "chudwa", "chudna", "choot", "chut", "chutad", "chutia", "gaand", "lauda", "laude", "lawda", "lawde", "lavda", "lavde", "lodu", "jhaant", "jhant", "jhantu", "raand", "randiya", "randiyan", "randiyon", "randibaaz", "bhadwa", "bhadwe", "bhadva", "bhadve", "bhandve", "chinaal", "chhinal", "harami", "haramiyon", "kamina", "kamine", "kaminey", "kamini", "kameena", "kameene", "kameeni", "tharki"], "m": "word", "c": "obscenity", "k": "strong"},
+  {"f": ["madar chod", "behen chod", "bhen chod", "bhosadi ke", "bhosdi ke", "bhootni ke", "kutte ki aulad", "kutte ki aulaad", "kutte ke pille", "suar ki aulad", "suar ki aulaad", "suar ke bachche", "haram ki aulad", "haram ki aulaad", "ullu ka pattha", "ullu ke patthe", "teri maa ki", "teri maa ka", "maa ki aankh", "bhaad mein ja", "bhaad mein jao", "bhaad mein jaaye", "najayaz aulaad", "najayaz aulad", "saala kutta", "saale kutte", "saali kutiya", "saali kutti", "saali randi", "kutta kamina", "kutte kamine", "mooh mein le", "muh mein le"], "m": "phrase", "c": "insult", "k": "strong"},
+  {"f": ["lund", "randi", "gand", "gandu", "kutta", "kutte", "kutti", "kutiya", "kuttiya", "suar", "tatti", "tatte", "hijra", "hijda", "chakka", "chakke", "saala", "saale", "saali", "sala", "sale", "sali", "najayaz", "rakhail", "bhangi", "chamar"], "m": "word", "c": "insult", "k": "context", "d": "ignore", "cue": ["\\b(tu|tum|teri|tera|tere|abe|oye|arre|ye|yeh|woh|saala|saale|saali|ek|mera|meri|us|is|kya|ki|ka|ke|hai|ho|nahi|chal|maa|apni|apna)\\s*$", "^\\s*(ki|ka|ke|hai|ho|hain|tha|kahin|kahi|nahi|mat|kamine|kutte|teri|tu|tum|ko|ne|mein|pe)\\b"]}
+ ]
+}

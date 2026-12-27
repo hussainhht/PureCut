@@ -1,0 +1,96 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:purecut:schema:signals-1.0",
+  "title": "PureCut signals: what an analyzer, an AI agent or a person observed",
+  "description": "Signals are observations, never edits. The policy engine turns them into decisions.",
+  "type": "object",
+  "required": ["version", "signals"],
+  "properties": {
+    "version": { "const": "1.0" },
+    "source": { "type": "object" },
+    "reviewed": {
+      "description": "Source ranges an agent or person has looked at. Findings already raised there and not confirmed can be cleared.",
+      "type": "array",
+      "items": { "$ref": "#/$defs/range" }
+    },
+    "story_cards": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["start", "end", "text"],
+        "properties": {
+          "start": { "type": "number", "minimum": 0 },
+          "end": { "type": "number", "minimum": 0 },
+          "text": { "type": "string", "minLength": 3, "maxLength": 400 },
+          "language": { "type": "string" },
+          "grounded_in": { "type": "array", "items": { "type": "string" }, "description": "Transcript cue ids that support the text" },
+          "keep_dialogue": { "$ref": "#/$defs/range" }
+        },
+        "additionalProperties": false
+      }
+    },
+    "profanity_terms": {
+      "description": "Extra words or phrases to censor everywhere, for slang or languages the built-in lexicon lacks",
+      "type": "array",
+      "items": { "type": "string", "minLength": 2 }
+    },
+    "signals": { "type": "array", "items": { "$ref": "#/$defs/signal" } }
+  },
+  "$defs": {
+    "range": {
+      "type": "object",
+      "required": ["start", "end"],
+      "properties": { "start": { "type": "number", "minimum": 0 }, "end": { "type": "number", "minimum": 0 } }
+    },
+    "box": {
+      "description": "x, y, width, height as fractions of the displayed frame",
+      "type": "array",
+      "items": { "type": "number", "minimum": -0.5, "maximum": 1.5 },
+      "minItems": 4,
+      "maxItems": 4
+    },
+    "track": {
+      "type": "object",
+      "required": ["keyframes"],
+      "properties": {
+        "keyframes": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "required": ["t", "box"],
+            "properties": { "t": { "type": "number", "minimum": 0 }, "box": { "$ref": "#/$defs/box" } }
+          }
+        },
+        "shape": { "enum": ["ellipse", "rect"] },
+        "start": { "type": "number", "minimum": 0, "description": "Region is only used from here; default: the whole finding" },
+        "end": { "type": "number", "minimum": 0 },
+        "tracked": { "type": "boolean", "description": "true: keyframes are already dense; do not run the tracker" },
+        "lost": { "type": "array", "items": { "$ref": "#/$defs/range" } }
+      }
+    },
+    "signal": {
+      "type": "object",
+      "required": ["label", "start", "end", "score"],
+      "properties": {
+        "id": { "type": "string" },
+        "label": {
+          "enum": [
+            "explicit_sex", "kissing", "intimacy", "intimate_audio", "nudity", "background_sensitive",
+            "gore", "profanity", "combat", "blood_mild", "minor_injury", "safe"
+          ]
+        },
+        "start": { "type": "number", "minimum": 0 },
+        "end": { "type": "number", "minimum": 0 },
+        "score": { "type": "number", "minimum": 0, "maximum": 1 },
+        "modality": { "enum": ["visual", "audio", "speech", "subtitle", "agent", "manual"] },
+        "provider": { "type": "string" },
+        "regions": { "type": "array", "items": { "$ref": "#/$defs/track" } },
+        "audio_track": { "type": "integer", "minimum": 0 },
+        "subtitle": { "type": "object" },
+        "evidence": { "type": "object" },
+        "note": { "type": "string" }
+      }
+    }
+  }
+}

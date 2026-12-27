@@ -1,0 +1,106 @@
+{
+  "version": "1.0",
+  "policy": "purecut-default 1.0.0 (src/purecut/policies). Every skill uses it through `purecut plan`; no skill edits content on its own rules.",
+  "rules": [
+    "Load one skill at a time, when its step starts. Do not read all of them up front.",
+    "Never change the original file. Never skip or weaken profanity filtering.",
+    "Pass files, not summaries, between steps: each step reads what the previous one wrote in the working folder.",
+    "Check the exit code and the named output of a step before starting the next one.",
+    "Ask before sending pictures or audio of the film to an online model. Local commands never upload anything.",
+    "Never say that a film is guaranteed to be clean."
+  ],
+  "skills": [
+    {
+      "name": "purecut",
+      "purpose": "Router and default workflow: turn 'clean this movie' into the right steps",
+      "source": "bundled (skills/purecut)", "version": "0.1.0", "license": "Apache-2.0",
+      "provides": ["always"], "dependencies": ["python>=3.11", "ffmpeg>=6"],
+      "inputs": ["request", "video file"], "outputs": ["step plan"],
+      "compatibility": ["Agent Skills spec", "any agent with a shell"]
+    },
+    {
+      "name": "purecut-visual",
+      "purpose": "Find and locate sensitive pictures: nudity, sex, kissing, gore, background content",
+      "source": "bundled (skills/purecut-visual)", "version": "0.1.0", "license": "Apache-2.0",
+      "provides": ["visual", "review"], "dependencies": ["purecut[vision]", "models: nsfw-vit-tiny-384, clip-vit-b32, dfine-nano"],
+      "inputs": ["video file"], "outputs": ["signals/visual.json", "review/ (contact sheets)", "answer.json"],
+      "compatibility": ["Agent Skills spec", "review needs an agent with vision or a person"]
+    },
+    {
+      "name": "purecut-language",
+      "purpose": "Find profanity in speech and subtitles, any dialect; judge context; extend the word list",
+      "source": "bundled (skills/purecut-language)", "version": "0.1.0", "license": "Apache-2.0",
+      "provides": ["language", "review"], "dependencies": ["purecut[speech]", "models: whisper-small, align-omniasr"],
+      "inputs": ["video file", "subtitle files"], "outputs": ["signals/language.json", "transcript.txt"],
+      "compatibility": ["Agent Skills spec", "text-only agents are enough"]
+    },
+    {
+      "name": "purecut-render",
+      "purpose": "Review the edit decision list and make the new file with FFmpeg or FilmCraft",
+      "source": "bundled (skills/purecut-render)", "version": "0.1.0", "license": "Apache-2.0",
+      "provides": ["render", "review"], "dependencies": ["ffmpeg>=6 with libx264 and libass"],
+      "inputs": ["edl.json"], "outputs": ["NAME.purecut.mp4 or .mkv"],
+      "compatibility": ["Agent Skills spec"]
+    },
+    {
+      "name": "purecut-verify",
+      "purpose": "Check the finished file, look and listen a second time, report honestly",
+      "source": "bundled (skills/purecut-verify)", "version": "0.1.0", "license": "Apache-2.0",
+      "provides": ["verify"], "dependencies": ["the models used for analysis"],
+      "inputs": ["edl.json", "edited video"], "outputs": ["verify.json", "report.md"],
+      "compatibility": ["Agent Skills spec"]
+    },
+    {
+      "name": "filmcraft",
+      "optional": true,
+      "purpose": "Drive the FilmCraft editor directly, for changes beyond what `purecut project` writes",
+      "source": "https://github.com/gokalpgecekusu/artcraft-skills (not bundled, review before installing)", "version": "external", "license": "MIT",
+      "provides": ["editor"], "dependencies": ["FilmCraft >= 0.21"],
+      "inputs": [".fcproj"], "outputs": [".fcproj", "video"],
+      "compatibility": ["agents with MCP"]
+    }
+  ],
+  "pipeline": [
+    {
+      "id": "check", "goal": "always", "skill": "purecut", "command": "purecut doctor", "after": [],
+      "produces": "list of tools and models", "check": "exit code 0",
+      "fallback": "Exit code 4 names what is missing and the command that installs it. Models are optional: without them do that part by looking and reading."
+    },
+    {
+      "id": "analyze", "goal": "always", "skill": "purecut", "command": "purecut analyze VIDEO", "after": ["check"],
+      "only": { "language": " --no-vision", "visual": "" },
+      "produces": "signals/visual.json, signals/language.json, transcript.txt", "check": "coverage in the summary: every part 'done' or explained",
+      "fallback": "Run it again: finished parts are kept. If a model is missing, continue and cover that part in the review step."
+    },
+    {
+      "id": "draft", "goal": "always", "skill": "purecut", "command": "purecut plan VIDEO", "after": ["analyze"],
+      "produces": "edl.json", "check": "exit code 0, or 3 when something needs review",
+      "fallback": "Invalid signals are listed with the reason; correct the file and run it again."
+    },
+    {
+      "id": "review-pictures", "goal": "visual", "skill": "purecut-visual", "command": "purecut packet VIDEO", "after": ["draft"],
+      "produces": "review/sheet-*.jpg, then your answer.json", "check": "purecut annotate VIDEO answer.json accepts it",
+      "fallback": "No vision? Ask a person to look at the sheets, or keep the findings as they are and tell the user they were not reviewed."
+    },
+    {
+      "id": "review-words", "goal": "language", "skill": "purecut-language", "command": "purecut transcript VIDEO", "after": ["draft"],
+      "produces": "answer.json with profanity_terms or signals", "check": "purecut annotate VIDEO answer.json accepts it",
+      "fallback": "Without a transcript use subtitle files; tell the user that speech was not checked."
+    },
+    {
+      "id": "decide", "goal": "review", "skill": "purecut-render", "command": "purecut review VIDEO", "after": ["review-pictures", "review-words"],
+      "produces": "edl.json without open questions", "check": "exit code 0",
+      "fallback": "Leave a decision open and report it instead of guessing."
+    },
+    {
+      "id": "render", "goal": "render", "skill": "purecut-render", "command": "purecut render VIDEO", "after": ["decide"],
+      "produces": "the edited video", "check": "exit code 0 and the file exists",
+      "fallback": "Run it again: finished pieces are reused. `--project` writes a FilmCraft project for manual finishing."
+    },
+    {
+      "id": "verify", "goal": "verify", "skill": "purecut-verify", "command": "purecut verify VIDEO", "after": ["render"],
+      "produces": "verify.json, report.md", "check": "result pass; otherwise read the problems",
+      "fallback": "New findings are stored: run plan, render and verify once more. After two rounds report what is left."
+    }
+  ]
+}

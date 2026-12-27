@@ -1,0 +1,100 @@
+{
+  "policy_id": "purecut-default",
+  "version": "1.0.0",
+  "schema_version": "1.0",
+  "description": "PureCut Content Policy V1. Independent of any AI model or provider. See POLICY.md for the prose version.",
+  "defaults": {
+    "blur": { "style": "blur", "strength": 1.0, "padding": 0.18, "feather": 0.12, "shape": "ellipse" },
+    "mute": { "fill": "room_tone", "channels": "all", "fade": 0.012 },
+    "temporal_padding": 0.12,
+    "min_keep": 0.6,
+    "unscreened_audio_tracks": "drop",
+    "unscreened_subtitles": "drop"
+  },
+  "rules": [
+    {
+      "id": "R1",
+      "title": "Explicit sexual scenes",
+      "labels": ["explicit_sex"],
+      "thresholds": { "apply": 0.8, "review": 0.45 },
+      "actions": [{ "type": "remove_segment", "snap": "shot", "max_snap": 6.0 }],
+      "on_uncertain": {
+        "mode": "apply_provisional",
+        "actions": [{ "type": "blur_full" }, { "type": "mute_audio", "mode": "mute" }]
+      },
+      "padding": { "before": 0.2, "after": 0.2 },
+      "story": { "card": "when_dialogue_lost", "card_seconds": 5.0, "max_words": 45, "never_invent": true }
+    },
+    {
+      "id": "R2",
+      "title": "Kissing and intimate scenes",
+      "labels": ["kissing", "intimacy", "intimate_audio"],
+      "thresholds": { "apply": 0.72, "review": 0.5 },
+      "actions": [
+        { "type": "blur_region", "fallback": "blur_full" },
+        { "type": "mute_audio", "mode": "mute", "keep_safe_dialogue": true }
+      ],
+      "on_uncertain": { "mode": "flag_only" },
+      "padding": { "before": 0.25, "after": 0.25 }
+    },
+    {
+      "id": "R3",
+      "title": "Nudity",
+      "labels": ["nudity"],
+      "thresholds": { "apply": 0.6, "review": 0.35 },
+      "actions": [{ "type": "blur_region", "fallback": "blur_full", "padding": 0.22 }],
+      "on_uncertain": { "mode": "apply_and_flag" },
+      "padding": { "before": 0.3, "after": 0.3 }
+    },
+    {
+      "id": "R4",
+      "title": "Background sensitive content",
+      "labels": ["background_sensitive"],
+      "thresholds": { "apply": 0.6, "review": 0.35 },
+      "actions": [{ "type": "blur_region", "fallback": "flag", "shape": "rect" }],
+      "on_uncertain": { "mode": "apply_and_flag" },
+      "padding": { "before": 0.3, "after": 0.3 }
+    },
+    {
+      "id": "R5",
+      "title": "Graphic blood and gore",
+      "labels": ["gore"],
+      "thresholds": { "apply": 0.75, "review": 0.5 },
+      "actions": [{ "type": "blur_region", "fallback": "blur_full" }],
+      "on_uncertain": { "mode": "flag_only" },
+      "padding": { "before": 0.15, "after": 0.15 },
+      "preserve_labels": ["combat", "blood_mild", "minor_injury"]
+    },
+    {
+      "id": "R6",
+      "title": "Mandatory profanity filtering",
+      "labels": ["profanity"],
+      "mandatory": true,
+      "thresholds": { "apply": 0.7, "review": 0.3 },
+      "actions": [{ "type": "mute_audio", "mode": "auto" }, { "type": "mask_subtitle", "replacement": "***" }],
+      "on_uncertain": { "mode": "apply_and_flag" },
+      "padding": { "before": 0.06, "after": 0.08 },
+      "language": {
+        "censor_modes": ["auto", "mute", "beep"],
+        "default_mode": "auto",
+        "languages": ["en", "ar", "ar-latn", "hi", "hi-latn"],
+        "beep": { "frequency": 1000, "relative_db": -4.0 },
+        "secondary_pass": true
+      }
+    }
+  ],
+  "story_preservation": {
+    "id": "R7",
+    "title": "Story preservation",
+    "considers": [
+      "story_continuity", "character_development", "important_conversations", "plot_information",
+      "emotional_context", "scene_transitions", "audio_continuity", "subtitle_synchronization"
+    ],
+    "max_removed_fraction": 0.12,
+    "never_mark_uncertain_as_safe": true
+  },
+  "claims": {
+    "guarantee_clean": false,
+    "statement": "Automated filtering can miss content. PureCut reports what was checked, what was changed and what is uncertain; it never certifies a video as completely clean."
+  }
+}

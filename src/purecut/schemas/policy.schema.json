@@ -1,0 +1,144 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:purecut:schema:policy-1.0",
+  "title": "PureCut content policy",
+  "type": "object",
+  "required": ["policy_id", "version", "schema_version", "defaults", "rules", "story_preservation", "claims"],
+  "additionalProperties": false,
+  "properties": {
+    "policy_id": { "type": "string", "pattern": "^[a-z0-9][a-z0-9-]*$" },
+    "version": { "type": "string", "pattern": "^\\d+\\.\\d+\\.\\d+$" },
+    "schema_version": { "const": "1.0" },
+    "description": { "type": "string" },
+    "defaults": {
+      "type": "object",
+      "properties": {
+        "blur": {
+          "type": "object",
+          "properties": {
+            "style": { "enum": ["blur", "pixelate", "solid"] },
+            "strength": { "type": "number", "minimum": 0.6, "maximum": 3 },
+            "padding": { "type": "number", "minimum": 0, "maximum": 1 },
+            "feather": { "type": "number", "minimum": 0, "maximum": 0.5 },
+            "shape": { "enum": ["ellipse", "rect"] }
+          },
+          "additionalProperties": false
+        },
+        "mute": {
+          "type": "object",
+          "properties": {
+            "fill": { "enum": ["room_tone", "silence"] },
+            "channels": { "enum": ["all", "center"] },
+            "fade": { "type": "number", "minimum": 0.002, "maximum": 0.1 }
+          },
+          "additionalProperties": false
+        },
+        "temporal_padding": { "type": "number", "minimum": 0, "maximum": 2 },
+        "min_keep": { "type": "number", "minimum": 0, "maximum": 5 },
+        "unscreened_audio_tracks": { "enum": ["drop", "keep_and_flag"] },
+        "unscreened_subtitles": { "enum": ["drop", "keep_and_flag"] }
+      },
+      "additionalProperties": false
+    },
+    "rules": {
+      "type": "array",
+      "minItems": 1,
+      "items": { "$ref": "#/$defs/rule" },
+      "contains": {
+        "type": "object",
+        "required": ["id", "mandatory"],
+        "properties": { "id": { "const": "R6" }, "mandatory": { "const": true } }
+      }
+    },
+    "story_preservation": {
+      "type": "object",
+      "required": ["id", "never_mark_uncertain_as_safe"],
+      "properties": {
+        "id": { "const": "R7" },
+        "max_removed_fraction": { "type": "number", "exclusiveMinimum": 0, "maximum": 1 },
+        "never_mark_uncertain_as_safe": { "const": true }
+      }
+    },
+    "claims": {
+      "type": "object",
+      "required": ["guarantee_clean", "statement"],
+      "properties": { "guarantee_clean": { "const": false }, "statement": { "type": "string" } }
+    }
+  },
+  "$defs": {
+    "action": {
+      "type": "object",
+      "required": ["type"],
+      "properties": {
+        "type": { "enum": ["remove_segment", "blur_region", "blur_full", "mute_audio", "mask_subtitle"] },
+        "mode": { "enum": ["auto", "mute", "beep"] },
+        "fallback": { "enum": ["blur_full", "flag"] },
+        "snap": { "enum": ["shot", "none"] },
+        "max_snap": { "type": "number", "minimum": 0 },
+        "shape": { "enum": ["ellipse", "rect"] },
+        "padding": { "type": "number", "minimum": 0, "maximum": 1 },
+        "keep_safe_dialogue": { "type": "boolean" },
+        "replacement": { "type": "string", "minLength": 1, "maxLength": 12 }
+      },
+      "additionalProperties": false
+    },
+    "rule": {
+      "type": "object",
+      "required": ["id", "title", "labels", "thresholds", "actions", "on_uncertain"],
+      "properties": {
+        "id": { "type": "string", "pattern": "^R\\d+$" },
+        "title": { "type": "string" },
+        "labels": { "type": "array", "items": { "type": "string" }, "minItems": 1 },
+        "mandatory": { "type": "boolean" },
+        "thresholds": {
+          "type": "object",
+          "required": ["apply", "review"],
+          "properties": {
+            "apply": { "type": "number", "minimum": 0, "maximum": 1 },
+            "review": { "type": "number", "minimum": 0, "maximum": 1 }
+          },
+          "additionalProperties": false
+        },
+        "actions": { "type": "array", "items": { "$ref": "#/$defs/action" }, "minItems": 1 },
+        "on_uncertain": {
+          "type": "object",
+          "required": ["mode"],
+          "properties": {
+            "mode": { "enum": ["flag_only", "apply_and_flag", "apply_provisional"] },
+            "actions": { "type": "array", "items": { "$ref": "#/$defs/action" } }
+          },
+          "additionalProperties": false
+        },
+        "padding": {
+          "type": "object",
+          "properties": {
+            "before": { "type": "number", "minimum": 0, "maximum": 5 },
+            "after": { "type": "number", "minimum": 0, "maximum": 5 }
+          },
+          "additionalProperties": false
+        },
+        "story": { "type": "object" },
+        "preserve_labels": { "type": "array", "items": { "type": "string" } },
+        "language": {
+          "type": "object",
+          "properties": {
+            "censor_modes": { "type": "array", "items": { "enum": ["auto", "mute", "beep"] }, "minItems": 1 },
+            "default_mode": { "enum": ["auto", "mute", "beep"] },
+            "languages": { "type": "array", "items": { "type": "string" }, "minItems": 1 },
+            "beep": {
+              "type": "object",
+              "properties": {
+                "frequency": { "type": "number", "minimum": 200, "maximum": 4000 },
+                "relative_db": { "type": "number", "minimum": -40, "maximum": 6 }
+              },
+              "additionalProperties": false
+            },
+            "secondary_pass": { "const": true }
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    }
+  }
+}

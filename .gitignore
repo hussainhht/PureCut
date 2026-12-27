@@ -1,0 +1,17 @@
+.venv/
+.tools/
+.purecut/
+__pycache__/
+*.pyc
+.pytest_cache/
+dist/
+build/
+*.egg-info/
+# media never belongs in the repository (tiny generated examples are whitelisted)
+*.mp4
+*.mkv
+*.mov
+*.wav
+*.fcproj
+!examples/**/*.fcproj
+!examples/**/*.mp4

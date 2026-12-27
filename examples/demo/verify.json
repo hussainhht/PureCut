@@ -1,0 +1,55 @@
+{
+  "output": "demo.purecut.mp4",
+  "source": "demo.mp4",
+  "result": "not_run",
+  "checks": [
+    {
+      "check": "original_unchanged",
+      "status": "pass",
+      "detail": "Size and content fingerprint"
+    },
+    {
+      "check": "playable",
+      "status": "pass",
+      "detail": "Frame count, track lengths, complete decode"
+    },
+    {
+      "check": "cuts",
+      "status": "pass",
+      "detail": "1 cut(s): last picture before and first after each"
+    },
+    {
+      "check": "blurs",
+      "status": "pass",
+      "detail": "4 places inside 1 blurred range(s)"
+    },
+    {
+      "check": "mutes",
+      "status": "pass",
+      "detail": "1 muted or beeped range(s) no longer resemble the original"
+    },
+    {
+      "check": "untouched_parts",
+      "status": "pass",
+      "detail": "2 unedited places compared",
+      "max_sync_error_ms": 0.0
+    },
+    {
+      "check": "subtitles",
+      "status": "pass",
+      "detail": "1 track(s) read again"
+    },
+    {
+      "check": "second_look",
+      "status": "not_run",
+      "detail": "No picture model was used"
+    },
+    {
+      "check": "second_listening",
+      "status": "not_run",
+      "detail": "No speech recognition model was used"
+    }
+  ],
+  "statement": "Automated filtering can miss content. PureCut reports what was checked, what was changed and what is uncertain; it never certifies a video as completely clean.",
+  "unresolved": []
+}

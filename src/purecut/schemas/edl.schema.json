@@ -1,0 +1,138 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:purecut:schema:edl-1.0",
+  "title": "PureCut Edit Decision List",
+  "type": "object",
+  "required": ["version", "policy_version", "policy", "source", "coverage", "decisions"],
+  "properties": {
+    "version": { "const": "1.0" },
+    "policy_version": { "type": "string" },
+    "policy": {
+      "type": "object",
+      "required": ["id", "version", "sha256"],
+      "properties": { "id": { "type": "string" }, "version": { "type": "string" }, "sha256": { "type": "string" } }
+    },
+    "source": {
+      "type": "object",
+      "required": ["path", "fingerprint", "duration"],
+      "properties": {
+        "path": { "type": "string" },
+        "fingerprint": { "type": "string" },
+        "size": { "type": "integer" },
+        "duration": { "type": "number", "exclusiveMinimum": 0 },
+        "fps": { "type": "string" },
+        "width": { "type": "integer" },
+        "height": { "type": "integer" }
+      }
+    },
+    "generator": { "type": "object" },
+    "coverage": {
+      "description": "What was and was not checked. Anything not listed as done must be treated as unchecked.",
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "required": ["status"],
+        "properties": {
+          "status": { "enum": ["done", "partial", "not_run", "not_applicable", "failed"] },
+          "providers": { "type": "array", "items": { "type": "string" } },
+          "detail": { "type": "string" }
+        }
+      }
+    },
+    "outputs": {
+      "type": "object",
+      "properties": {
+        "audio_tracks": { "type": "array", "items": { "type": "integer", "minimum": 0 } },
+        "subtitle_tracks": { "type": "array", "items": { "type": "integer", "minimum": 0 } },
+        "sidecars": { "type": "array", "items": { "type": "string" } },
+        "profanity_terms": { "type": "array", "items": { "type": "string" } },
+        "dropped": { "type": "array", "items": { "type": "object" } }
+      }
+    },
+    "decisions": { "type": "array", "items": { "$ref": "#/$defs/decision" } },
+    "notes": { "type": "array", "items": { "type": "object" } }
+  },
+  "$defs": {
+    "decision": {
+      "type": "object",
+      "required": ["id", "start", "end", "category", "actions", "confidence", "requires_review", "status", "reason"],
+      "properties": {
+        "id": { "type": "string", "pattern": "^[A-Za-z0-9_.-]+$" },
+        "start": { "type": "number", "minimum": 0, "description": "Source seconds" },
+        "end": { "type": "number", "minimum": 0 },
+        "category": { "type": "string" },
+        "policy_rule": { "type": "string" },
+        "actions": { "type": "array", "items": { "$ref": "#/$defs/action" }, "minItems": 1 },
+        "confidence": { "type": "number", "minimum": 0, "maximum": 1 },
+        "requires_review": { "type": "boolean" },
+        "status": {
+          "enum": ["approved", "provisional", "pending", "rejected"],
+          "description": "approved: render. provisional: render, still needs review. pending: do NOT render until reviewed. rejected: dismissed in review."
+        },
+        "locked": { "type": "boolean", "description": "Mandatory under the policy: it cannot be rejected" },
+        "reason": { "type": "string" },
+        "review": {
+          "type": "object",
+          "properties": {
+            "reasons": { "type": "array", "items": { "type": "string" } },
+            "resolved_by": { "type": "string" },
+            "note": { "type": "string" }
+          }
+        },
+        "story": {
+          "type": "object",
+          "properties": {
+            "dialogue": { "type": "array", "items": { "type": "object" } },
+            "impact": { "enum": ["none", "low", "possible", "unknown"] },
+            "note": { "type": "string" },
+            "card": { "type": "object" }
+          }
+        },
+        "signals": { "type": "array", "items": { "type": "string" } },
+        "evidence": { "type": "object" }
+      }
+    },
+    "action": {
+      "type": "object",
+      "required": ["type"],
+      "properties": { "type": { "enum": ["remove_segment", "blur_region", "blur_full", "mute_audio", "mask_subtitle"] } },
+      "allOf": [
+        {
+          "if": { "properties": { "type": { "const": "blur_region" } } },
+          "then": {
+            "required": ["regions"],
+            "properties": {
+              "regions": { "type": "array", "minItems": 1, "items": { "$ref": "urn:purecut:schema:signals-1.0#/$defs/track" } },
+              "style": { "enum": ["blur", "pixelate", "solid"] },
+              "strength": { "type": "number", "minimum": 0.6, "maximum": 3 },
+              "feather": { "type": "number", "minimum": 0, "maximum": 0.5 }
+            }
+          }
+        },
+        {
+          "if": { "properties": { "type": { "const": "mute_audio" } } },
+          "then": {
+            "required": ["mode"],
+            "properties": {
+              "mode": { "enum": ["mute", "beep"] },
+              "audio_tracks": {
+                "oneOf": [{ "const": "all" }, { "type": "array", "items": { "type": "integer", "minimum": 0 }, "minItems": 1 }]
+              },
+              "ranges": {
+                "description": "Exact source ranges to silence inside the decision; the whole decision when absent",
+                "type": "array",
+                "items": { "type": "array", "items": { "type": "number", "minimum": 0 }, "minItems": 2, "maxItems": 2 }
+              },
+              "fill": { "enum": ["room_tone", "silence"] },
+              "channels": { "enum": ["all", "center"] }
+            }
+          }
+        },
+        {
+          "if": { "properties": { "type": { "const": "remove_segment" } } },
+          "then": { "properties": { "card": { "type": ["object", "null"] } } }
+        }
+      ]
+    }
+  }
+}
