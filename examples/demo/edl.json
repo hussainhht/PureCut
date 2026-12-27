@@ -1,10 +1,10 @@
 {
   "version": "1.0",
-  "policy_version": "1.0.0",
+  "policy_version": "1.1.0",
   "policy": {
     "id": "purecut-default",
-    "version": "1.0.0",
-    "sha256": "7f50e7f574168bf92c7915bf55948dc26083a821beab2185d579f65e86f3493c"
+    "version": "1.1.0",
+    "sha256": "4dbda0e9e3e1f11aad2c6c608e89a984ff70499c96ee948e1463339958cfce57"
   },
   "source": {
     "path": "demo.mp4",
@@ -17,17 +17,17 @@
   },
   "generator": {
     "tool": "purecut",
-    "version": "0.1.0",
-    "created": "2026-12-27T00:03:18+00:00"
+    "version": "0.2.0",
+    "created": "2026-12-27T10:08:16+00:00"
   },
   "coverage": {
     "visual": {
       "status": "not_run",
-      "detail": "No picture model was used"
+      "detail": "No picture model was used. purecut doctor shows what is missing"
     },
     "speech": {
       "status": "not_run",
-      "detail": "No speech recognition model was used"
+      "detail": "No speech recognition model was used. purecut doctor shows what is missing"
     },
     "intimate_audio": {
       "status": "not_run",
@@ -483,7 +483,7 @@
           "grounded_in": [
             "demo.en.srt#3"
           ],
-          "seconds": 5.0
+          "seconds": 3.7
         },
         "impact": "possible"
       },
@@ -491,7 +491,7 @@
         "reasons": [
           "total length of cuts is above the policy budget"
         ],
-        "resolved_by": "demo"
+        "resolved_by": "user"
       }
     }
   ],

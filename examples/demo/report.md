@@ -1,6 +1,6 @@
 # PureCut report: demo.mp4
 
-Policy purecut-default 1.0.0.
+Policy purecut-default 1.1.0.
 
 Output: `demo.purecut.mp4` (encoded video)
 
@@ -8,8 +8,8 @@ Output: `demo.purecut.mp4` (encoded video)
 
 | Part | Status | Detail |
 |---|---|---|
-| visual | not run | No picture model was used |
-| speech | not run | No speech recognition model was used |
+| visual | not run | No picture model was used. purecut doctor shows what is missing |
+| speech | not run | No speech recognition model was used. purecut doctor shows what is missing |
 | intimate audio | not run | No local model; sound is muted together with intimate pictures |
 | subtitles | done |  |
 | agent review | not run | Nobody has looked at the findings yet |
@@ -45,7 +45,7 @@ No open decisions.
 | mutes | pass | 1 muted or beeped range(s) no longer resemble the original |
 | untouched parts | pass | 2 unedited places compared |
 | subtitles | pass | 1 track(s) read again |
-| second look | not run | No picture model was used |
-| second listening | not run | No speech recognition model was used |
+| second look | not run | No picture model was used. purecut doctor shows what is missing |
+| second listening | not run | No speech recognition model was used. purecut doctor shows what is missing |
 
 Automated filtering can miss content. PureCut reports what was checked, what was changed and what is uncertain; it never certifies a video as completely clean.

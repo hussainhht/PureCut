@@ -42,12 +42,12 @@
     {
       "check": "second_look",
       "status": "not_run",
-      "detail": "No picture model was used"
+      "detail": "No picture model was used. purecut doctor shows what is missing"
     },
     {
       "check": "second_listening",
       "status": "not_run",
-      "detail": "No speech recognition model was used"
+      "detail": "No speech recognition model was used. purecut doctor shows what is missing"
     }
   ],
   "statement": "Automated filtering can miss content. PureCut reports what was checked, what was changed and what is uncertain; it never certifies a video as completely clean.",

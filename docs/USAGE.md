@@ -20,14 +20,16 @@ If the agent does not pick up the skill by itself, write: "Read skills/purecut/S
 
 ```
 purecut doctor                                 is everything installed?
-purecut analyze "Film.mkv"                     look and listen (about as long as the film on a laptop)
+purecut analyze "Film.mkv"                     look and listen (one to two times the length of the film on a laptop)
 purecut plan "Film.mkv"                        make the edit list under the policy
+purecut story "Film.mkv"                       short English cards where a removed scene took dialogue with it
 purecut packet "Film.mkv"                      contact sheets of every finding
 purecut transcript "Film.mkv"                  what was said, profanity masked
 purecut review "Film.mkv"                      open questions
 purecut review "Film.mkv" --approve d0007 --reject d0009 --note "boxing match, no wound"
 purecut render "Film.mkv" -o "Film (family).mkv"
-purecut verify "Film.mkv"                      compare, look again, write the report
+purecut verify "Film.mkv"                      compare, look again, write the report (--fresh: also score unchanged pictures again)
+purecut studio                                 compare both versions in the browser
 ```
 
 Or all in one: `purecut edit "Film.mkv" --yes`. It applies every uncertain finding that has a safe edit and lists what nobody
@@ -54,6 +56,34 @@ An interrupted command continues where it stopped when you run it again. The ori
 
 `--json` gives structured output on every command. Exit codes: 0 done, 1 error, 2 wrong usage, 3 done but something needs
 review, 4 something is not installed, 5 media cannot be read, 6 invalid edit list, 7 the new file failed its check.
+
+## Review Studio
+
+`purecut studio` opens a page in your browser that shows the original and the edited video side by side. It runs only on this
+computer: nothing is uploaded and no account is needed. Add `--workdir FOLDER` if you used that option before, `--job ID` to open a
+certain film, `--port N` if port 8765 is taken, and stop it with Ctrl+C.
+
+- **Compare**: original, filtered or both. Both stay at the same moment, also after removed scenes. `T` switches between the two.
+- **Timeline**: every edit on its own track, also what the program was unsure about. Click to go there, scroll to zoom.
+- **Judge**: choose an edit and say whether it is right. `L` goes to the next edit, `Shift+L` to the next one nobody has judged.
+- **Report what was missed**: press `I` at the start and `O` at the end, choose what it is, draw a box if you like, save.
+- **Copy feedback**: makes a complete description for a coding agent. You decide where to paste it. Reports stay in `feedback.json`
+  in the working folder and can be exported as JSON or Markdown.
+
+`?` shows all keys. If the browser cannot play a file, or its time stamps are damaged, open *Previews* and make a preview copy; the
+video itself is not changed.
+
+**Two edits of the same film**: give each its own name with `render -o`, then choose the earlier one under *Compare with*. It takes the
+place of the original, and the track *Changes* shows every place that is treated differently: what the earlier copy did there and what
+this one does. `L` goes to the next change. The earlier copy may come from another file of the film: PureCut lines the two up by their
+scene changes. It does not offer files that run at another speed.
+
+## Story cards
+
+When a removed scene contained dialogue that matters, a card can say in one or two English sentences what was said. `purecut story`
+writes them with small models on this computer and checks each statement against the spoken lines. A statement that is not supported
+is not shown. Without these models, or where they are unsure, the scene is listed as open: write the card yourself (see
+[answer-format.md](../skills/purecut-visual/references/answer-format.md)) or leave it out.
 
 ## Your own findings
 

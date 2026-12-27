@@ -7,6 +7,6 @@ A shape crosses the screen.
 Get that *** disc!
 
 3
-00:00:14,000 --> 00:00:16,000
+00:00:12,708 --> 00:00:14,708
 The end.
 

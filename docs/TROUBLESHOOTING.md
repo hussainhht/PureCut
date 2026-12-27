@@ -18,6 +18,7 @@
 | Audio track or subtitle missing in the result | It could not be checked. The report says why. `analyze --audio-tracks all` checks every sound track |
 | Subtitles inside an MP4 look plain | MP4 only holds simple subtitles. Use `-o NAME.mkv` to keep ASS styling |
 | "already exists" | `--overwrite`, or another name with `-o`. The original can never be the target |
+| Verify took over scores from the original | Only for pictures that are the same in both files. `purecut verify FILE --fresh` scores every picture again |
 | Verify says `uncertain` | Look at the listed moments in the new file. It is not an error |
 | Verify says `fail` | Do not use the file. Read the problems, correct, render again. If it stays, please report it with `verify.json` |
 | FilmCraft is not found | Set `PURECUT_FILMCRAFT` to the full path of `filmcraft-cli` |

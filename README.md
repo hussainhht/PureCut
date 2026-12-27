@@ -17,7 +17,7 @@ pictures itself, its provider sees them; the skill asks you first.
 winget install Gyan.FFmpeg              (macOS: brew install ffmpeg, Linux: apt install ffmpeg)
 python -m venv .venv && .venv\Scripts\activate
 pip install ".[all]"
-purecut models install                  about 1 GB, once
+purecut models install                  about 1.3 GB, once
 purecut skills install --user           for your agents
 purecut doctor
 ```
@@ -30,15 +30,18 @@ purecut edit "Film.mkv"
 
 It stops when something needs your decision. `purecut edit "Film.mkv" --yes` goes on and lists the open points in its report.
 
+`purecut studio` then shows the original and the copy side by side in your browser. You can judge every edit, mark what was missed and
+copy the result as a task for your agent. It runs only on your computer.
+
 ## What it does
 
 | Content | Edit |
 |---|---|
-| Explicit sexual scenes | Cut at the shot changes, with a short text card if a reviewer can back it with the dialogue |
+| Explicit sexual scenes | The whole scene is cut at shot changes. If important dialogue is lost, a short English card says what was said |
 | Kissing, intimate moments | Blurred, intimate sound muted, other dialogue kept |
-| Nudity | Blur that follows the person |
+| Nudity | Blur that follows the person while someone speaks. A nude shot without dialogue is removed |
 | Sensitive posters, screens, background | Only that area is blurred |
-| Graphic gore | Blurred. Fights and light blood stay |
+| Graphic violence | Wounds and what is left of them are blurred. Fights and light blood stay |
 | Profanity in English, Arabic (with dialects) and Hindi | Always muted or beeped, word by word, and masked in subtitles |
 
 The full rules are in the [content policy](src/purecut/policies/POLICY.md).
@@ -53,7 +56,7 @@ The recognition is good, not perfect:
 | | Measured |
 |---|---|
 | Kissing | Found in both versions of The Kiss (1896) |
-| Harmless films | Nothing found in Sintel. In Tears of Steel, two false alarms for gore, put up for review and not applied |
+| Harmless films | Nothing wrong found in Sintel and Tears of Steel. The second one first had eight false alarms for gore and was then used to correct them, so expect some in other films |
 | Clear English, Arabic and Hindi speech | 6.5%, 16% and 27% of the words are written wrong, so a swear word can be missed |
 | Nudity and explicit scenes | Not measured. The models reported many moments in one real episode; nobody has checked yet how many were right or what was missed |
 

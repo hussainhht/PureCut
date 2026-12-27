@@ -60,8 +60,52 @@ flowchart TD
   position is only estimated is silenced over a wider range and flagged. A failed render never replaces an existing file.
 - **Everything is resumable.** Results are stored under a key made of the file's fingerprint, the parameters and a version number. A
   film is analysed in pieces of four minutes, and memory use does not grow with its length.
-- **No server.** A command line with JSON output works in every agent that can run a command. An MCP server would add a
-  process to install and keep running, without adding a function, so version 1 has none.
+- **No server for agents.** A command line with JSON output works in every agent that can run a command. An MCP server would add a
+  process to install and keep running, without adding a function, so there is none. The Review Studio is for people; it listens on
+  this computer only and runs while you use it.
+
+## Finding things in pictures
+
+1. **First pass**: two pictures a second go through three fast models. Each model's results have their own file, so a new model does
+   not repeat the work of the others. A miniature of every picture is kept too, for the final check.
+2. **Close look**: only where something is suspicious. Five pictures a second, every person alone, tiles to locate wounds, and a slower
+   nudity model with four levels.
+3. **Judgement** (`analyzers/evidence.py`): the only place with thresholds. No model decides alone.
+   - *Gore* needs two models that agree. A killing blow, where no wound can be seen yet, also needs a weapon or a fight in the picture:
+     a razor at a neck fits "beheading" as well. Where a wound was found, the second model is asked again about the clearest pictures and
+     about that place alone, now with harmless look-alikes to choose from: an implant, a red lamp, a roast. If one of them clearly fits
+     better, the finding is taken back and kept as a weak one. A blow is never taken back this way.
+   - *Nudity* is proposed by the fast model and settled by the slow one. Both fast models together can overrule a no, but only to hide,
+     never to cut.
+   - *Men without a shirt* are not nudity. The nudity models do not know that, so the people of the whole scene are compared one by one
+     with "a shirtless man" and "a naked woman". One clearly naked person in a spot keeps its verdict. In a crowd, where nobody is
+     large enough for that, "naked" may lead by less if it fits exceptionally well; the place is then hidden, never cut.
+   - *The act*: the picture has to fit "a couple having sex" better than "a naked woman", and it has to fit at all: where no description
+     fits, one of them is still the best. A bath is nudity, not a sex scene, and keeps its dialogue. Two people who talk in bed are a
+     question for the owner and stay as they are until it is answered.
+4. **Scenes** (`analyzers/scenes.py`, `explicit.py`): shots that look alike and alternate belong to one scene. Shots of one scene that show
+   the act support each other, nudity close to them belongs to it, and the whole sequence becomes one finding. A single such shot, also one
+   that is only half convincing, is hidden and asked about, and says nothing about the shots around it.
+
+The planner then applies the policy. The final check (`verify.py`) repeats 1, 3 and 4 on the finished file. It does not score the same
+picture twice: where a frame of the copy comes from a frame of the source that was scored, lies outside every blur, and its miniature is
+the same, the stored score counts. Everything else is scored anew, and `verify --fresh` scores everything.
+
+### Speed
+
+- A picture is given to a model alone, by one thread, and many pictures are worked on side by side (`analyzers/onnx.py: together`). That
+  is twice as fast as many threads on one picture. It is also more exact: 8-bit models scale their numbers to the whole call, so
+  with several pictures in one call each would change the result of the others.
+- While speech is recognised the picture models leave half of the computer to it, and take it back when it is done.
+- Long commands run below normal priority and keep the computer from falling asleep.
+- Whatever makes a model see less was measured first and not taken over: see "Speed" in [RESEARCH.md](RESEARCH.md).
+
+## Review Studio
+
+`studio/server.py` serves a page without a build step or framework, streams the videos in ranges, and stores reports next to the edit
+list. Every render is kept with its edit list and a **time map** made from the renderer's own plan (`core/jobs.py`): which part of the
+source, or which card, is on screen when. Playback, markers, reports and prompts all use this one map.
+`studio/compare.py` puts another copy of the film on the same clock and lists what the two edit lists treat differently.
 
 ## Rendering
 
@@ -75,13 +119,13 @@ On surround tracks the center channel is treated alone when that is enough.
 
 | Part | Interface | Included |
 |---|---|---|
-| Picture model | an object with `id` and `scores(frames)`; functions for people and exposed parts (`analyzers/vision.py: Suite`) | Marqo NSFW, CLIP, D-FINE, optional NudeNet |
+| Picture model | an object with `id` and `scores(frames)`; functions for people and exposed parts (`analyzers/vision.py: Suite`) | Marqo NSFW, CLIP, SigLIP 2, Freepik levels, D-FINE, optional NudeNet |
 | Speech model | `Transcriber` (`analyzers/speech.py`, `analyzers/ctc.py`) | faster-whisper, OmniASR. `Ears` picks one by the spoken language |
 | Word edges | `Aligner` (`analyzers/align.py`) | OmniASR, wav2vec2 |
 | Reviewer | `answer.json` (`schemas/signals.schema.json`) | any agent, any person |
 | Editor | `RenderPlan` (`core/resolve.py`) | FFmpeg, FilmCraft project |
 | Player lists | `adapters/interchange` | Kodi EDL, MCF |
-| Policy | `purecut-policy-v1.json` | version 1.0.0 |
+| Policy | `purecut-policy-v1.json` | version 1.2.0 |
 
 ## Skill router
 

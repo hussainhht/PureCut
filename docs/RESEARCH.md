@@ -11,7 +11,11 @@ Sources were read between 26 and 27 December 2026. The full reports with a link 
 | Editing by hand | FilmCraft project | Kdenlive through [kdenlive-mcp](https://github.com/SrijanCherupally/kdenlive-mcp) | FilmCraft has a real command line that our tests can drive. kdenlive-mcp needs Node.js and has no regional blur |
 | Nudity, whole picture | [Marqo NSFW](https://huggingface.co/Marqo/nsfw-image-detection-384), 22 MB, Apache-2.0 | Falconsai, NudeNet | Small, fast, clear licence |
 | Nudity, exact place | People from [D-FINE](https://huggingface.co/onnx-community/dfine_n_coco-ONNX), each scored alone | [NudeNet](https://github.com/notAI-tech/NudeNet) | NudeNet's package says MIT, its repository says AGPL-3.0. It is optional and asks first |
-| Kissing, intimacy, gore | [CLIP](https://huggingface.co/Xenova/clip-vit-base-patch32) with example sentences | Larger vision-language models | No small open model for these exists. CLIP finds candidates, a reviewer decides |
+| Kissing, intimacy | [CLIP](https://huggingface.co/Xenova/clip-vit-base-patch32) with example sentences | Larger vision-language models | No small open model for these exists. CLIP finds candidates, a reviewer decides |
+| Gore, explicit scenes, second opinion | CLIP together with [SigLIP 2](https://huggingface.co/google/siglip2-base-patch16-224), 186 MB, Apache-2.0 | YOLO-World, YOLOE, ShieldGemma, LlavaGuard, X-CLIP and others in `research/07` | Two models trained apart make different mistakes. SigLIP 2 answers each description separately, so a sword does not talk the wound away |
+| Bare chest or nudity | [Freepik levels](https://huggingface.co/Freepik/nsfw_image_detector), 91 MB, MIT | More data for the fast model | Four levels instead of yes or no. More than a second a picture, so it only sees suspicious ones |
+| Which shots are one scene | Own grouping of shots by CLIP similarity | TransNet and scene models | No new model, and the pictures are already measured |
+| Story cards | [llama.cpp](https://github.com/ggml-org/llama.cpp) with a small Qwen model, every statement checked by an mDeBERTa inference model | Cloud models, extractive summaries | Runs offline, may be used freely, and a wrong sentence is refused (`research/08`) |
 | Speech, English and most others | [faster-whisper](https://github.com/SYSTRAN/faster-whisper), Whisper small | whisper.cpp, WhisperX, Parakeet, Canary, Cohere Transcribe | MIT, no PyTorch, tells languages apart. Parakeet and Canary have no Arabic |
 | Speech, Hindi and Arabic | [OmniASR CTC 300M](https://github.com/facebookresearch/omnilingual-asr) in the [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) export, Apache-2.0 | Whisper small | Fewer errors and four to six times faster, measured below |
 | Word edges | The same OmniASR file | wav2vec2, Whisper's own times | One model for English, Arabic and Hindi |
@@ -83,10 +87,10 @@ Arabic was checked on generated voices for plausibility only: there are no label
 
 | Film | Purpose | Result |
 |---|---|---|
-| The Kiss (1896), two versions | Must find a kiss | Found and blurred. Score 0.60 to 0.84 |
-| Sintel | Should find nothing | No kissing (at most 0.11) |
-| Tears of Steel, picture | Should find nothing | No kissing or intimacy applied. Gore suspected in two places, where metal and an eye are operated on; such findings are only flagged, never blurred by themselves. White credits on black were taken for nudity (0.76): text is now recognised as text |
-| Tears of Steel, sound and subtitles | Four mild swear words in the subtitle file | All four found in the speech as well, with exact edges, and masked in both. No false ones |
+| The Kiss (1896), two versions | Must find a kiss | Found and blurred. Score 0.89 to 0.91 |
+| Sintel | Should find nothing | Nothing found |
+| Tears of Steel, picture | Should find nothing | Nothing left. Before the comparison with look-alikes there were eight false alarms for gore, 19 seconds together: seven times a man with a red mechanical eye, once a model of a brain. The look-alikes were written after seeing these mistakes, so this film no longer proves how the check does on others. White credits on black were taken for nudity (0.76): text is now recognised as text |
+| Tears of Steel, sound and subtitles | Four mild swear words in the subtitle file | All four masked in the subtitles. Speech alone finds two, with exact edges: Whisper misheard one sentence and shortened another so far that the word is no insult by itself any more. No false ones |
 
 ### One real television episode
 
@@ -108,6 +112,47 @@ The episode showed faults that no generated video had shown. All are corrected a
 - The picture models starved the speech model when both ran at the same time.
 - A completely blurred picture of skin still scores 0.8 to 0.9 as nudity. The final check therefore complained about finished work and passed over
   real gaps just beside a blur. It now looks only at what no blur covers, and hides the whole picture where that is still too much.
+
+## Speed
+
+Measured on a laptop with 8 cores (Ryzen 7 5700U, AVX2 but no 8-bit instructions), without a usable graphics chip, on frames of Tears of
+Steel. Decoding is cheap: 6 seconds for a minute of 1080p. Nearly all the time goes into the models.
+
+| Milliseconds per picture | 7 threads on one picture | 8 pictures per call (before) | 14 pictures side by side, one thread each (now) |
+|---|---|---|---|
+| CLIP, 8 bit | 117 | 92 | 44 |
+| CLIP, full precision | | 70 | **39** |
+| SigLIP 2, 8 bit | 315 | 283 | 142 |
+| SigLIP 2, full precision | | 316 | **204** |
+| Nudity, fast | 123 | | **81** |
+| Nudity, careful, 8 bit | 1800 | | **1070** |
+| People | 186 | | **92** |
+
+These are short runs. A laptop gets warm and is about a third slower over an hour.
+
+**The 8-bit files were wrong, not only slow.** Compared with the full model, the picture data of the 8-bit SigLIP 2 had a likeness of 0.75
+(1 is equal), and its answers were off by 1.6 units on average and by more than 5 for one in a hundred, on a scale where the rules
+decide within 0.5. The 8-bit CLIP reached 0.96. Both now use the full precision, stored in 16 bits: 186 and 176 MB. The 8-bit file of the careful
+nudity model agrees with its full version within 0.015 and stays, because it is faster.
+
+**What was tried and not taken over**: asking SigLIP 2 only when CLIP sees that the picture has changed. In a real episode with 5280 pictures,
+the most careful setting still needed 91% of the calls and lost 3 of 184 suspicious places. Skipping half of the calls lost 11. Nor does the close look
+repeat itself: at 5 pictures a second, 92% of them differ visibly from the one before (479 pictures of 40 places), so nothing is reused there.
+
+**The final check** used to repeat the whole first pass on the finished film. It now compares every picture with the source and scores only
+what was edited or differs. On a two-minute clip that takes 86 seconds instead of 151, with the same findings.
+
+**The whole analysis** of the same clip (Tears of Steel from 6:40, with speech recognition, nothing else running):
+
+| Seconds | Before | Now |
+|---|---|---|
+| First pass, all pictures | 114 | **75** |
+| Close and careful look | 4, at one place | 40, at seven places |
+| Together | 118 | 115 |
+
+So the time that was won in the first pass went into looking at more places, and a clip full of fights and machines is no faster as a whole. How much
+a film gains depends on how much of it is suspicious. Looking at six places side by side and at ten careful pictures at a time are the last
+settings that helped without changing a result.
 
 ## What this means
 
