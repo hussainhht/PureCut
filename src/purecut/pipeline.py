@@ -75,7 +75,7 @@ def analyze(
         gone = f"; missing models: {', '.join(suite.missing)}" if suite.missing else ""
         coverage["visual"] = {
             "status": "partial" if suite.missing else "done", "providers": suite.names,
-            "detail": f"{len(seen['samples'])} pictures, {opt.rate:g} per second{gone}. Kissing, intimacy and gore come from a zero-shot model",
+            "detail": f"{len(seen['samples'])} pictures, {opt.rate:g} per second{gone}. Explicit scenes, kissing, intimacy and gore are judged by general picture models, which can miss things",
         }  # fmt: skip
     else:
         doc = {"version": "1.0", "source": {"provider": "none"}, "signals": []}
@@ -134,6 +134,8 @@ class _Task:
             self.value = self.work()
         except BaseException as e:  # handed to whoever asks for the result
             self.error = e
+        finally:
+            onnx.shared = False  # the picture models may use the whole computer from here on
 
     def result(self):
         if self.thread is None:
@@ -256,7 +258,7 @@ def plan(info: MediaInfo, ws: Workspace, policy: Policy, extra: Sequence[dict] =
     """Turn every stored finding into an edit decision list under the content policy."""
     analysis = load_analysis(ws)
     docs = {p.name: read_json(p) for p in stored_signals(ws)}
-    others = [d for name, d in docs.items() if name not in ("language.json",)] + list(extra)
+    others = [d for name, d in docs.items() if name not in ("language.json", STORY)] + list(extra)
     terms = tuple(sorted({t for d in others for t in d.get("profanity_terms", [])}))
     lexicon = get_lexicon(policy.languages, terms)
     spoken = docs.get("language.json")
@@ -290,17 +292,76 @@ def plan(info: MediaInfo, ws: Workspace, policy: Policy, extra: Sequence[dict] =
 
     # A dry run collects what has to be tracked, so that it can be done side by side. The real run then finds it in the cache.
     wanted: list[tuple[dict, float, float]] = []
-    build_edl(info, policy, others, ctx, lambda *job: (wanted.append(job), job[0])[1])
+    dry = build_edl(info, policy, others, ctx, lambda *job: (wanted.append(job), job[0])[1])
     with ThreadPoolExecutor(max(1, onnx.cores() // 2)) as pool:
         for n, (job, _) in enumerate(zip(wanted, pool.map(lambda job: tracker(*job), wanted)), 1):
             progress("track", n / len(wanted), f"{n} of {len(wanted)} regions, {job[1] / 60:.1f} min")
-    edl = build_edl(info, policy, [*others, spoken], ctx, tracker)
+    cards = _fitting(docs.get(STORY), dry)
+    edl = build_edl(info, policy, [*others, spoken, *cards], ctx, tracker)
     edl["notes"] += spoken["source"].get("notes", [])
     if counted:
         edl["notes"].append({"kind": "damaged_timing", "text": "The file gives several pictures the same time and skips others. PureCut counted them instead, "
                              "and the copy has even times. Edits made elsewhere from these times can be a few pictures off"})  # fmt: skip
     edlmod.require_valid(edl, info, policy)
     return edl
+
+
+# --- story cards ---
+
+STORY = "story.json"  # cards the local models wrote. A card by a reviewer always comes first
+
+
+def _cuts(edl: dict) -> list[dict]:
+    return [d for d in edl["decisions"] if d["status"] in edlmod.ACTIVE and any(a["type"] == "remove_segment" for a in d["actions"])]
+
+
+def _fitting(doc: dict | None, edl: dict) -> list[dict]:
+    """The stored cards whose scene is still cut in the same place. A card for another range could tell something that was not removed."""
+    if not doc:
+        return []
+    spans = [(d["start"], d["end"]) for d in _cuts(edl)]
+    keep = [c for c in doc["story_cards"] if any(abs(c["start"] - s) < 0.5 and abs(c["end"] - e) < 0.5 for s, e in spans)]
+    return [{**doc, "story_cards": keep}]
+
+
+def lost_dialogue(ws: Workspace, edl: dict) -> list:
+    """What was said in every removed scene that has no card from a reviewer: a story.Scene each."""
+    from .story import Scene
+
+    analysis = load_analysis(ws)
+    cues = [c for t in analysis["transcripts"] for c in t["cues"]] or [
+        {**c, "language": t["language"]} for t in _as_transcripts(analysis["subtitles"]) for c in t["cues"]
+    ]
+    cues.sort(key=lambda c: c["start"])
+    written = [c for p in stored_signals(ws) if p.name != STORY for c in read_json(p).get("story_cards", [])]
+
+    def line(c: dict) -> dict:
+        return {"id": c["id"], "start": c["start"], "end": c["end"], "text": c["text"], "language": c.get("language") or "und"}
+
+    out = []
+    for d in _cuts(edl):
+        span = (d["start"], d["end"])
+        if any(overlap((c["start"], c["end"]), span) > 0 for c in written):
+            continue
+        lines = [line(c) for c in cues if overlap((c["start"], c["end"]), span) > 0.2 and c.get("text", "").strip()]
+        if lines:
+            before = [line(c) for c in cues if c["end"] <= d["start"] and d["start"] - c["end"] < 30 and c.get("text", "").strip()][-4:]
+            out.append(Scene(d["start"], d["end"], tuple(lines), tuple(before), "explicit" if d["category"] == "explicit_sex" else "other"))
+    return out
+
+
+def write_story(ws: Workspace, policy: Policy, edl: dict, progress: Progress = no_progress) -> dict:
+    """Cards for the removed scenes, written and checked by local models: {"cards": [...], "open": [{"start", "end", "reason"}]}."""
+    from . import story
+
+    scenes = lost_dialogue(ws, edl)
+    ready, why = story.available()
+    if not scenes or not ready:
+        return {"cards": [], "open": [{"start": s.start, "end": s.end, "reason": why} for s in scenes]}
+    lexicon = get_lexicon(policy.languages, tuple(edl["outputs"].get("profanity_terms", ())))
+    made = story.write_cards(scenes, ws, lexicon, max_words=policy.rule("R1")["story"].get("max_words", 45), progress=progress)
+    write_json(ws.path("signals", STORY), {"version": "1.0", "source": {"provider": "local-story"}, "signals": [], "story_cards": made.cards})
+    return {"cards": made.cards, "open": [{"start": s.start, "end": s.end, "reason": reason} for s, reason in made.open]}
 
 
 # --- render ---

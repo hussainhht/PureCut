@@ -30,10 +30,12 @@ from ...core.timeline import CardItem, SourceItem, merge
 from ...core.workspace import Workspace, free_space, stable_hash
 from ...editors import audio as audio_edit
 from ...editors import subtitles as subs_edit
-from ...editors.masks import MaskPainter, mask_size
+from ...editors.masks import MaskPainter, longest_side, mask_size
 from .hdr import read_static, x265_params
 
 RENDER_VERSION = 5
+BLUR_LOOK = 3  # raised when a blur looks different, so that only blurred pieces are made again
+CELLS = 10  # this many patches along the longest side of what is hidden. People recognise a scene in 32 x 32 coloured pixels
 MAX_CHUNK = 60.0  # seconds
 MP4 = (".mp4", ".m4v", ".mov")
 CONTAINERS = (*MP4, ".mkv")
@@ -194,9 +196,9 @@ class VideoRenderer:
         return [op for op in self.plan.blurs if op.start < b + 0.1 and op.end > a - 0.1]
 
     def _key(self, c: Chunk) -> str:
-        ops = [(o.start, o.end, o.regions, o.style, o.strength, o.feather) for o in self._ops(c)] if c.kind == "blur" else []
+        ops = [BLUR_LOOK, *((o.start, o.end, o.regions, o.style, o.strength, o.feather, o.colour) for o in self._ops(c))] if c.kind == "blur" else []
         codec = [] if c.kind == "copy" else [self.codec, self.pix, self.opt.blur_style if c.kind == "blur" else None]
-        return stable_hash([RENDER_VERSION, self.info.fingerprint, c.kind, c.f0, c.f1, c.card, ops, codec, self.scale, *([self.frames.begin(c.f0).take(c.f1 - c.f0)] if self.frames.damaged and not c.card else [])], 20)
+        return stable_hash([RENDER_VERSION, self.info.fingerprint, c.kind, c.f0, c.f1, c.card and [c.card, subs_edit.CARD_LOOK], ops, codec, self.scale, *([self.frames.begin(c.f0).take(c.f1 - c.f0)] if self.frames.damaged and not c.card else [])], 20)
 
     def duration(self, c: Chunk) -> float:
         return c.card.duration if c.card else self.frames.time(c.f1) - self.frames.time(c.f0)
@@ -263,17 +265,25 @@ class VideoRenderer:
         begin = self.frames.begin(c.f0)
         w, h, fps = v.width, v.height, self.frames.fps
         mw, mh = mask_size(w, h)
-        strength = max((op.strength for op in ops), default=1.0)
         styles = {op.style for op in ops}
         style = self.opt.blur_style or next(s for s in ("solid", "pixelate", "blur") if s in styles or s == "blur")
-        cell = max(8.0, w / 32 * strength)  # detail finer than this is averaged away, it cannot be sharpened back
+        # Detail finer than a cell is averaged away, it cannot be sharpened back. A cell grows with what it hides:
+        # patches that make a small wound unreadable leave the shape of a body that fills the picture.
+        a, b = self.frames.time(c.f0), self.frames.time(c.f1)
+        cell = max([8.0, *(max(w / 32, longest_side(op, w, h, a, b) / CELLS) * op.strength for op in ops)])
+        colour = min((op.colour for op in ops), default=1.0)
+        fade = f",hue=s={colour:.3f}" if colour < 1.0 else ""
         bw, bh = max(2, round(w / cell / 2) * 2), max(2, round(h / cell / 2) * 2)
         if style == "solid":
             hide = "lutyuv=y=minval:u=(maxval+minval)/2:v=(maxval+minval)/2"
         elif style == "pixelate":
-            hide = f"scale={bw}:{bh}:flags=area,scale={w}:{h}:flags=neighbor"
+            hide = f"scale={bw}:{bh}:flags=area{fade},scale={w}:{h}:flags=neighbor"
         else:
-            hide = f"scale={bw}:{bh}:flags=area,gblur=sigma=1.1,scale={w}:{h}:flags=bilinear"
+            # gblur can corrupt very narrow planes (including subsampled chroma).
+            # Average into cells first, then smooth on a wider grid at the same physical radius.
+            factor = max(4, math.ceil(32 / bw))
+            hide = (f"scale={bw}:{bh}:flags=area,scale={bw*factor}:{bh*factor}:flags=bilinear,"
+                    f"gblur=sigma={1.1*factor:.2f}:steps=3{fade},scale={w}:{h}:flags=bilinear")
         base = "yuv444" if "444" in self.pix else "yuv422" if "422" in self.pix else "yuv420"
         fmt = {"yuv420": "yuv420p10", "yuv422": "yuv422p10", "yuv444": "yuv444p10"}[base] if v.ten_bit else base
         graph = (
@@ -550,7 +560,7 @@ def _audio(info, stream, plan, ws: Workspace, ext: str, beep: dict, fade: float,
     codec = audio_edit.encoder_args(stream, ext)
     ops = [(o.start, o.end, o.mode, o.fill, o.channels) for o in plan.audio if o.applies_to(stream.ordinal)]
     items = [(i.start, i.end) if isinstance(i, SourceItem) else (i.duration, i.audio) for i in plan.timeline.items]
-    key = stable_hash([RENDER_VERSION, info.fingerprint, stream.ordinal, ops, items, codec, beep, fade], 20)
+    key = stable_hash([RENDER_VERSION, info.fingerprint, stream.ordinal, ops, items, codec, beep, fade, audio_edit.SOFT], 20)
     suffix = ".mka" if codec[1] in ("flac", "libvorbis", "libopus", "libmp3lame") else ".m4a"
     target = ws.path("audio", f"{key}{suffix}")
     if not target.is_file():

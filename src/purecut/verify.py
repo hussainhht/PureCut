@@ -13,8 +13,8 @@ import cv2
 import numpy as np
 
 from .adapters.ffmpeg.frames import fit, stream
-from .analyzers import language, speech, visual
-from .analyzers.scan import scan
+from .analyzers import evidence, language, speech, visual
+from .analyzers.scan import Piece, cut_up, remembered, same_picture, scan, stepping
 from .analyzers.vision import Suite
 from .core import edl as edlmod
 from .core.lexicon import get_lexicon
@@ -28,19 +28,23 @@ from .editors import subtitles as subs
 from .editors.masks import MaskPainter, box_at
 
 SR = 16000
+# How much of the shapes a blur may leave. Measured on 60 pictures of a film: 6 to 12% are normal for the blur of this version and
+# 22% the most, while 36 to 47% are normal for one with 32 cells across, in which people still recognise a scene.
+SHAPE, SHAPE_LEFT = 0.08, 0.23
 STATUS = ("fail", "uncertain", "not_run", "pass", "not_applicable")
 
 
 def verify(
     info: MediaInfo, ws: Workspace, policy: Policy, edl: dict, out_path: str | Path, *, suite: Suite | None = None,
-    asr: speech.Transcriber | None = None, rate: float = 2.0, full_decode: bool = True, progress: Progress = no_progress,
+    asr: speech.Transcriber | None = None, rate: float = 2.0, full_decode: bool = True, fresh: bool = False, progress: Progress = no_progress,
 ) -> dict:  # fmt: skip
+    """`fresh`: score every picture of the output again, also those that are the same as in the source."""
     plan = build_plan(edl, info, ws.frames(), policy)
     out = probe(out_path)
     out_ws = Workspace(out, ws.dir / "verify")
     v = _Verifier(info, ws, policy, edl, plan, out, out_ws, progress)
     checks = [v.original(), v.structure(full_decode), v.cuts(), v.blurs(), v.sounds(), v.untouched(), v.subtitles()]
-    checks += [v.look_again(suite, rate), v.listen_again(asr)]
+    checks += [v.look_again(suite, rate, fresh), v.listen_again(asr)]
     report = {
         "output": str(out.path), "source": info.path, "result": min((c["status"] for c in checks), key=STATUS.index),
         "checks": checks, "statement": policy.data["claims"]["statement"],
@@ -86,10 +90,13 @@ class _Verifier:
         self.new: list[dict] = []
         self.pcm: dict[tuple[str, int], np.ndarray] = {}
         self.blocks: list[tuple[int, int, int]] = []  # (first output frame, first source frame, count)
+        self.cards: list[tuple[int, int]] = []  # (first output frame, count)
         pos, fps = 0, float(self.src_frames.fps)
         for item in plan.timeline.items:
             n = round(item.duration * fps) if isinstance(item, CardItem) else item.f1 - item.f0
-            if not isinstance(item, CardItem):
+            if isinstance(item, CardItem):
+                self.cards.append((pos, n))
+            else:
                 self.blocks.append((pos, item.f0, n))
             pos += n
         self.expected_frames = pos
@@ -171,32 +178,54 @@ class _Verifier:
         problems, edges = [], []
         for (_, s, n), (_, s2, _) in zip(self.blocks, self.blocks[1:]):
             edges += [s + n - 1, s2]
+        painter = MaskPainter(self.plan.blurs, fit(self.info, 480), float(self.src_frames.fps))
+        checked = hidden = 0
         for f in _pick(edges, 24):
             pair = self.pictures(f)
+            if pair is not None:
+                mask = painter.paint(self.src_frames.time(f), self.src_frames.time(f + 1))
+                visible = cv2.dilate(mask, np.ones((5, 5), np.uint8)) == 0
+                if not visible.any():
+                    hidden += 1
+                    continue  # checked as a blur, not a match to an unedited picture
+                pair = tuple(p[visible] for p in pair)
+                checked += 1
             if pair is None or _difference(*pair) > 9.0:
                 problems.append(f"The picture next to the cut at {clock(self.src_frames.time(f))} is not the expected one")
-        return _check("cuts", problems, f"{len(self.plan.removed)} cut(s): last picture before and first after each")
+        return _check("cuts", problems, f"{len(self.plan.removed)} cut(s), {checked} edge pictures compared, {hidden} fully masked")
 
     def blurs(self) -> dict:
-        ops = [op for op in self.plan.blurs if any(self.out_index(self.src_frames.index_shown_at(t)) is not None for t in (op.start, (op.start + op.end) / 2))]
+        ops = [op for op in self.plan.blurs if subtract([(op.start, op.end)], self.plan.removed)]
         if not ops:
             return _skip("blurs", "not_applicable", "No blur")
-        problems, checked = [], 0
+        problems, unsure, checked = [], [], 0
         self.progress("verify", 0.3, "checking blurred areas")
-        for op in _pick(ops, 40):
-            for t in np.linspace(op.start + 0.02, max(op.start + 0.02, op.end - 0.06), 4):
-                f = self.src_frames.index_shown_at(float(t))
+        for op in ops:
+            shown = subtract([(op.start, op.end)], self.plan.removed)
+            if op.regions:
+                covered = [(r.get("start", op.start), r.get("end", op.end)) for r in op.regions]
+                for a, b in subtract(shown, covered):
+                    if b - a > 0.001:
+                        unsure.append(f"{op.decision}: no mask specified from {clock(a)} to {clock(b)}")
+            frames = set()
+            for a, b in shown:
+                first, stop = self.src_frames.span(a, b)
+                frames.update(_pick(range(first, stop), 4))
+            for f in sorted(frames):
+                now = self.src_frames.time(f)
                 pair = self.pictures(f)
                 if pair is None:
+                    unsure.append(f"{op.decision}: could not check blur at {clock(now)}")
                     continue
-                now = self.src_frames.time(f)
-                live = [r for r in op.regions if r.get("start", 0) <= now <= r.get("end", 1e9)]
+                live = [r for r in op.regions if r.get("start", 0) < self.src_frames.time(f + 1) and now < r.get("end", 1e9)]
                 for box in [box_at(r, now) for r in live] if op.regions else [(0, 0, 1, 1)]:
-                    left = _detail_left(*pair, box)
+                    left, shape = _detail_left(*pair, box), _detail_left(*pair, box, SHAPE)
                     checked += 1
                     if left is not None and left > 0.45:
                         problems.append(f"{op.decision}: {left:.0%} of the detail is still visible at {clock(now)}")
-        return _check("blurs", problems, f"{checked} places inside {len(ops)} blurred range(s)")
+                    elif shape is not None and shape > SHAPE_LEFT:
+                        unsure.append(f"{op.decision}: too soft a blur at {clock(now)}, shapes can still be recognised ({shape:.0%} of them left)")
+        return _check("blurs", problems, f"{checked} places inside {len(ops)} blurred range(s)", unsure=unsure)
 
     def sounds(self) -> dict:
         ops = [op for op in self.plan.audio if self.plan.timeline.to_output((op.start + op.end) / 2) is not None]
@@ -283,16 +312,69 @@ class _Verifier:
                 problems.append(f"{f.source}: {len(late)} cue(s) after the end of the video")
         return _check("subtitles", problems, f"{len(files)} track(s) read again")
 
-    def look_again(self, suite: Suite | None, rate: float) -> dict:
+    def _reuse(self, suite: Suite, rate: float) -> dict:
+        """How to look at the output without scoring the same picture twice: the frames that also were looked at in the source,
+        and what was found there. Every picture is compared first, and nothing is taken over for the time of a blur."""
+        step = stepping(self.out_frames, rate)
+        stored = remembered(self.info, self.src_frames, self.ws, suite.frame_models, rate) if step == stepping(self.src_frames, rate) else None
+        if stored is None or len(self.out_frames) != self.expected_frames:
+            return {}
+        fps, pieces = float(self.out_frames.fps), []
+        for o, s, n in self.blocks:
+            first = o + -s % step
+            pieces += cut_up(o, o + n, first if first < o + n else o, step, fps)
+        for o, n in self.cards:
+            pieces += cut_up(o, o + n, o, step, fps)
+
+        def known(o: int, picture: np.ndarray) -> dict | None:
+            s = next((s + o - a for a, s, n in self.blocks if a <= o < a + n), None)
+            old = stored.get(s) if s is not None and not self._blurred(self.src_frames.time(s), self.src_frames.time(s)) else None
+            return old if old is not None and same_picture(old["miniature"], picture) else None
+
+        return {"pieces": sorted(pieces, key=lambda p: p.f0), "known": known}
+
+    def _blurred(self, a: float, b: float) -> bool:
+        return any(op.start - 0.1 <= b and a <= op.end + 0.1 for op in self.plan.blurs)
+
+    def _known_looks(self, spot: visual.Spot) -> list[dict] | None:
+        """The careful looks of the analysis at a spot without any edit."""
+        a, b = (self.plan.timeline.to_source(max(0.0, t - self.shift)) for t in (spot.start + 0.01, spot.end - 0.01))
+        path = self.ws.path("careful.json")
+        if a is None or b is None or abs(b - a - (spot.end - spot.start - 0.02)) > 0.01 or self._blurred(a, b) or not path.is_file():
+            return None
+        self.looks = self.looks if self.looks is not None else read_json(path)
+        return [{**r, "t": round(r["t"] - a + spot.start + 0.01, 4)} for r in self.looks if a - 0.3 <= r["t"] <= b + 0.3] or None
+
+    def _lookalikes(self) -> list[tuple[float, float]]:
+        """Where the analysis looked closely at a wound and found something harmless. The quick look of this check cannot know better."""
+        path = self.ws.path("signals", "visual.json")
+        found = read_json(path)["signals"] if path.is_file() else []
+        return [(s["start"] - 0.6, s["end"] + 0.6) for s in found if str(s.get("id", "")).startswith("v-alike-")]
+
+    looks: list[dict] | None = None
+
+    def look_again(self, suite: Suite | None, rate: float, fresh: bool) -> dict:
         name = "second_look"
         if suite is None or not suite.frame_models:
             return _skip(name, "not_run", "No picture model was used. purecut doctor shows what is missing")
         self.progress("verify", 0.5, "looking at the output again")
-        seen = scan(self.out, self.out_frames, self.out_ws, suite.frame_models, rate, self.progress)
-        samples = visual.labelled(seen["samples"], suite)
-        decided = [(d["start"] - 0.6, d["end"] + 0.6) for d in self.edl["decisions"] if d["status"] in ("rejected", "pending")]
+        reuse = {} if fresh else self._reuse(suite, rate)
+        seen = scan(self.out, self.out_frames, self.out_ws, suite.frame_models, rate, self.progress, **reuse)
+        samples = visual.confirmed(self.out, self.out_ws, seen, suite, self.progress, **({"known": self._known_looks} if reuse else {}))
+        decided = {}
+        for d in self.edl["decisions"]:
+            if d["status"] in ("rejected", "pending"):
+                decided.setdefault(d["category"], []).append((d["start"], d["end"]))
+        harmless = self._lookalikes()
         edited = [(op.start - 0.6, op.end + 0.6) for op in self.plan.blurs] + [(s - 0.6, e + 0.6) for s, e in self.plan.removed]
-        strong = []
+        strong = self._recognised(visual.labelled(seen["samples"], suite))
+        for left in visual.explicit_scenes(seen, samples):  # a whole scene that is still there is the worst thing to miss
+            s, e = (self.plan.timeline.to_source(max(0.0, t - self.shift)) for t in (left["start"] + 0.05, left["end"] - 0.05))
+            if s is None or e is None or e <= s or any(overlap((s, e), x) >= 0.6 * (e - s) for x in decided.get("explicit_sex", [])):
+                continue
+            if left["score"] >= self.policy.rule_for("explicit_sex")["thresholds"]["review"]:
+                strong.append(f"explicit_sex {left['score']:.2f} at {clock(s)}")
+                self.new.append({**left, "start": round(s, 3), "end": round(e, 3), "provider": "verify", "id": f"verify-explicit-{s:.2f}"})
         for rule in visual.RULES:
             found = [(a, b, values, False) for a, b, values in visual.ranges(samples, rule, seen["shots"], 1 / rate)]
             if rule.label == "nudity" and suite.nsfw:
@@ -304,16 +386,36 @@ class _Verifier:
                     continue
                 s, e = src[0] if src[0] is not None else src[1], src[2] if src[2] is not None else src[1]
                 score = visual.confidence(rule, values)
-                if any(overlap((s, e), x) >= 0.6 * (e - s) for x in decided):
+                category = "intimate_scene" if rule.label in ("kissing", "intimacy") else rule.label
+                if any(overlap((s, e), x) >= 0.6 * (e - s) for x in decided.get(category, [])):
                     continue  # somebody decided about it, or it is already on the review list
-                if rule.label != "nudity" and any(overlap((s, e), x) > 0 for x in edited):
+                if rule.label == "gore" and any(overlap((s, e), x) >= 0.6 * (e - s) for x in edited):
+                    continue
+                if rule.label == "gore" and any(overlap((s, e), x) >= 0.6 * (e - s) for x in harmless):
                     continue
                 if score >= next(r for r in self.policy.rules if rule.label in r["labels"])["thresholds"]["review"]:
                     strong.append(f"{rule.label} {score:.2f} at {clock(s)}{' outside the blurred area' if beside else ''}")
                     s, e = round(s, 3), round(max(e, s + 0.1), 3)
                     whole = {"regions": [{"shape": "rect", "tracked": True, "keyframes": [{"t": s, "box": [0, 0, 1, 1]}]}]} if beside else {}
                     self.new.append({"label": rule.label, "start": s, "end": e, "score": score, "modality": "visual", "provider": "verify", **whole})
-        return _check(name, [], f"{len(samples)} pictures of the output scored again", unsure=strong)
+        return _check(name, [], f"{len(samples)} pictures of the output judged again" + (", those without any change with the scores they have in the source" if reuse else ""), unsure=strong)
+
+    def _recognised(self, samples: list[dict]) -> list[str]:
+        """Report residual violence or intimacy even when a mask already covers the interval."""
+        gore = {d["id"] for d in self.edl["decisions"] if d["category"] == "gore"}
+        out = []
+        shift = self.shift
+        timed = [(t, s) for s in samples if (t := self.plan.timeline.to_source(max(0.0, s["t"] - shift))) is not None]
+        for op in self.plan.blurs:
+            inside = [s for t, s in timed if op.start <= t < op.end]
+            # The original category can itself be wrong. Check for sexual content under every mask.
+            hits = {"intimacy": sum(evidence.raw_score(s, "sex") >= 0.5 or evidence.raw_score(s, "kissing") >= 0.62 for s in inside)}
+            if op.decision in gore:
+                hits["violence"] = sum(evidence.recognised(s) for s in inside)
+            for what, count in hits.items():
+                if count >= max(1, len(inside) / 4):
+                    out.append(f"{op.decision}: {what} can still be recognised through the blur at {clock(op.start)} ({count} of {len(inside)} pictures)")
+        return out
 
     def _visible(
         self, suite: Suite, rule: visual.Rule, a: float, b: float, values: list[float], step: float = 0.25
@@ -405,13 +507,16 @@ def _difference(a: np.ndarray, b: np.ndarray) -> float:
     return float(np.abs(a.astype(np.float32) - b.astype(np.float32)).mean())
 
 
-def _detail_left(a: np.ndarray, b: np.ndarray, box) -> float | None:
-    """Share of the fine detail inside the box that survived. None when there was none to begin with."""
+def _detail_left(a: np.ndarray, b: np.ndarray, box, coarse: float = 0.0) -> float | None:
+    """Share of the detail inside the box that survived. None when there was none to begin with.
+
+    Detail is what is finer than a few pixels, or than `coarse` times the longest side of the box."""
     h, w = a.shape
     x0, y0, x1, y1 = (int(np.clip(v, 0, m)) for v, m in ((box[0] * w, w), (box[1] * h, h), ((box[0] + box[2]) * w, w), ((box[1] + box[3]) * h, h)))
     if x1 - x0 < 6 or y1 - y0 < 6:
         return None
     p, q = (v[y0:y1, x0:x1].astype(np.float32) for v in (a, b))
-    fine = [v - cv2.GaussianBlur(v, (0, 0), 2.5) for v in (p, q)]
+    sigma = max(2.5, coarse * max(x1 - x0, y1 - y0))
+    fine = [v - cv2.GaussianBlur(v, (0, 0), sigma) for v in (p, q)]
     before, after = (float(np.sqrt((v**2).mean())) for v in fine)
     return after / before if before > 1.5 else None

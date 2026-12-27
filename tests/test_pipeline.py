@@ -235,3 +235,39 @@ def test_plan_render_and_verify_with_both_detectors(video, tmp_path):
     assert {c["check"] for c in report["checks"] if c["status"] == "pass"} >= {
         "second_look", "second_listening", "blurs", "mutes", "subtitles"
     }
+
+
+def test_story_cards_follow_the_cut_and_a_reviewer_comes_first(video, monkeypatch):
+    from purecut import story
+
+    info, ws = pipeline.open_video(video)
+    pipeline.analyze(info, ws, POLICY, suite=Suite(nsfw=DiscNsfw()), asr=Scripted(word("tomorrow", 1.5, 1.9)))
+    write_json(ws.path("shots.json"), [[0, 1], [1, 3], [3, 4]])
+
+    def scene(start, end, **more):
+        write_json(ws.path("signals", "review-01.json"), {"version": "1.0", "signals": [
+            {"label": "explicit_sex", "modality": "agent", "start": start, "end": end, "score": 0.95}], **more})
+        return pipeline.plan(info, ws, POLICY)
+
+    def cut(edl):
+        return next(d for d in edl["decisions"] if d["category"] == "explicit_sex")
+
+    edl = scene(1.2, 2.8)
+    (lost,) = pipeline.lost_dialogue(ws, edl)
+    assert (lost.start, lost.end) == (1, 3) and [x["text"] for x in lost.lines] == ["tomorrow"]
+    monkeypatch.setattr(story, "available", lambda: (False, "models are missing"))
+    assert pipeline.write_story(ws, POLICY, edl) == {"cards": [], "open": [{"start": 1, "end": 3, "reason": "models are missing"}]}
+
+    card = {"start": 1, "end": 3, "text": "They agreed to meet again.", "language": "en", "grounded_in": [lost.lines[0]["id"]]}
+    monkeypatch.setattr(story, "available", lambda: (True, ""))
+    monkeypatch.setattr(story, "write_cards", lambda scenes, *a, **k: story.StoryResult([card], []))
+    assert pipeline.write_story(ws, POLICY, edl)["cards"] == [card]
+    with_card = pipeline.plan(info, ws, POLICY)
+    assert cut(with_card)["story"]["card"]["text"] == card["text"]
+    assert not any("dialogue" in r for r in cut(with_card)["review"]["reasons"])  # only the length of the cut is left to ask about
+    assert pipeline.resolve(info, ws, POLICY, with_card).timeline.duration > 2  # the card is really on screen
+
+    assert "card" not in cut(scene(0.2, 2.8))["story"]  # another range: the old card may tell something else
+    own = {"start": 1, "end": 3, "none": "Only a greeting"}
+    reviewed = scene(1.2, 2.8, story_cards=[own])
+    assert cut(reviewed)["story"]["note"] == "Only a greeting" and pipeline.lost_dialogue(ws, reviewed) == []

@@ -43,6 +43,15 @@ def hull(boxes: Iterable[tuple[float, float, float, float]]) -> tuple[float, flo
     return x0, y0, x1 - x0, y1 - y0
 
 
+def longest_side(op: BlurOp, width: int, height: int, start: float = -1e9, end: float = 1e9) -> float:
+    """Pixels of the longest side that has to be hidden at any time between start and end."""
+    if not op.regions:
+        return float(max(width, height))
+    live = [r for r in op.regions if r.get("start", -1e9) < end and r.get("end", 1e9) > start]
+    boxes = [b for r in live for b in (box_at(r, start), box_at(r, end), *(k["box"] for k in r["keyframes"] if start <= k["t"] <= end))]
+    return max((min(1.0, s) * full for b in boxes for s, full in ((b[2], width), (b[3], height))), default=0.0)
+
+
 def mask_size(width: int, height: int) -> tuple[int, int]:
     div = 8 if width >= 1280 else 4 if width >= 480 else 2
     return max(16, width // div // 2 * 2), max(16, height // div // 2 * 2)

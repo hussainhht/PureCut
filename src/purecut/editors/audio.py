@@ -20,6 +20,7 @@ from ..core.timeline import CardItem
 
 BLOCK = 8.0  # seconds
 CONTEXT = 1.6  # seconds of sound studied on each side of a mute
+LONG, SOFT = 1.0, 0.1  # seconds: a silence from this length on fades this long, so that it does not sound like a fault
 EDGE = 0.006  # fade at cut points, to avoid clicks
 
 CENTER = {"5.1": 2, "5.1(side)": 2, "5.0": 2, "5.0(side)": 2, "3.0": 2, "3.1": 2, "7.1": 2, "7.1(wide)": 2, "6.1": 2, "4.0": 2, "4.1": 2}
@@ -105,10 +106,19 @@ class SourceAudio:
         return max(0, min(count, self.pos + len(self.buf) - a))
 
     def release(self, before: int) -> None:
-        cut = min(len(self.buf), max(0, before - self.pos))
-        if cut > self.sr:
+        if before <= self.pos + self.sr:
+            return
+        cut = min(len(self.buf), before - self.pos)
+        if cut:
             self.buf = self.buf[cut:].copy()
             self.pos += cut
+        # A long cut may skip minutes before the next retained block. Drain
+        # these samples in bounded reads rather than allocating the whole gap.
+        while not self.eof and self.pos < before:
+            n = min(before - self.pos, self.sr * 2)
+            got = len(self.pipe.read_exact(n * self.ch * 4)) // (self.ch * 4)
+            self.pos += got
+            self.eof = got < n
 
     def close(self) -> None:
         self.pipe.kill()
@@ -133,10 +143,11 @@ class Editor:
 
     def block(self, p: int, q: int) -> np.ndarray:
         sr = self.src.sr
+        self.src.release(p - round((CONTEXT + 1) * sr))
         x = self.src.get(p, q).copy()
         for k, op in enumerate(self.ops):
             a, b = round(op.start * sr), round(op.end * sr)
-            b, r = max(b, a + 1), max(1, round(self.fade * sr))
+            b, r = max(b, a + 1), max(1, round((max(self.fade, SOFT) if op.mode == "mute" and b - a >= LONG * sr else self.fade) * sr))
             if b + r <= p or a - r >= q:
                 continue
             act = self.state.get(k) or self.state.setdefault(k, self._open(op, a, b, k))

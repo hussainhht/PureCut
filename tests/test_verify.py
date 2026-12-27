@@ -155,6 +155,147 @@ def test_second_pass_stores_findings_in_source_time_and_replans(rendered, tmp_pa
     assert any(op.start <= 3.5 and op.end >= 3.9 for op in plan.audio) == listen
 
 
+class SexDisc:
+    """Stands in for the scene model: whatever shows the disc is a love scene."""
+
+    id = "sex-disc"
+
+    def scores(self, frames):
+        return [{"sex": 0.95 if r["nsfw"] > 0.5 else 0.01} for r in DiscNsfw().scores(frames)]
+
+
+def test_an_explicit_scene_left_in_the_copy_is_found_and_then_removed(rendered, tmp_path):
+    path = shutil.copy(rendered[0], tmp_path / "source.mp4")
+    info, ws = pipeline.open_video(path)
+    pipeline.analyze(info, ws, POLICY, pipeline.AnalyzeOptions(vision=False, speech=False))
+    write_json(ws.path("shots.json"), [[0, 2.5], [2.5, 6]])
+    edl = make_edl(info, (0, 1, CUT))
+    result, _ = pipeline.render_edl(info, ws, POLICY, edl, tmp_path / "short.mp4")
+    report = verify(info, ws, POLICY, edl, result.output, suite=Suite(nsfw=DiscNsfw(), clip=SexDisc()))
+    look = next(c for c in report["checks"] if c["check"] == "second_look")
+    assert look["status"] == "uncertain" and any(p.startswith("explicit_sex") for p in look["problems"])
+    (scene,) = [s for s in report["new_findings"] if s["label"] == "explicit_sex"]
+    assert scene["start"] <= 2.6 and scene["end"] >= 5.8  # in the time of the original
+    cut = next(d for d in pipeline.plan(info, ws, POLICY)["decisions"] if d["category"] == "explicit_sex")
+    assert cut["start"] <= 2.5 and cut["end"] >= 5.8
+
+
+class Counting:
+    """Looks for the disc and remembers how many pictures it was asked about."""
+
+    id = "counting"
+
+    def __init__(self):
+        self.asked = 0
+
+    def scores(self, frames):
+        self.asked += len(frames)
+        return DiscNsfw().scores(frames)
+
+
+def test_pictures_without_any_change_are_not_scored_twice_but_everything_else_is(rendered, tmp_path):
+    path = shutil.copy(rendered[0], tmp_path / "source.mp4")
+    info, ws = pipeline.open_video(path)
+    model = Counting()
+    pipeline.analyze(info, ws, POLICY, pipeline.AnalyzeOptions(speech=False), suite=Suite(nsfw=model))
+    edl = make_edl(info, (0.3, 1.05, CUT), (4.0, 4.6, [{"type": "blur_region", "regions": [region(SPEC, 4.0, 4.6)]}]))  # the cut moves every later picture
+    result, _ = pipeline.render_edl(info, ws, POLICY, edl, tmp_path / "out.mp4")
+
+    def look(output, **how):
+        model.asked = 0
+        report = verify(info, ws, POLICY, edl, output, suite=Suite(nsfw=model), **how)
+        return model.asked, next(c for c in report["checks"] if c["check"] == "second_look"), report
+
+    few, second, report = look(result.output)
+    shutil.rmtree(ws.dir / "verify")
+    every, slow, _ = look(result.output, fresh=True)
+    assert few > 0 and every - few >= 6  # of 11 pictures; both look at the places beside a blur more closely
+    # The disc is visible outside the blur in both, so both have to say so, at the same place.
+    assert second["status"] == slow["status"] == "uncertain" and [p.split()[-1][:6] for p in second["problems"]] == [p.split()[-1][:6] for p in slow["problems"]]
+
+    # A file whose pictures are not the expected ones gets no scores from the source.
+    other = demo.make_video(tmp_path / "other.mp4", demo.DemoSpec(width=320, height=180, seconds=SPEC.seconds - 0.75, shots=(), target=(0.0, 5.0)))
+    assert look(other)[0] > few
+
+
+def test_what_a_close_look_found_harmless_is_not_reported_again(tmp_path):
+    from types import SimpleNamespace
+
+    from purecut.core.workspace import write_json
+    from purecut.verify import _Verifier
+
+    ws = SimpleNamespace(path=lambda *parts: tmp_path.joinpath(*parts))
+    checker = SimpleNamespace(ws=ws)
+    assert _Verifier._lookalikes(checker) == []
+    (tmp_path / "signals").mkdir()
+    write_json(tmp_path / "signals" / "visual.json", {"signals": [{"id": "v-alike-3.00", "start": 3.0, "end": 4.0}, {"id": "v-gore-9.00-0", "start": 9.0, "end": 9.5}]})
+    assert _Verifier._lookalikes(checker) == [(2.4, 4.6)]
+
+
+class Wounds:
+    """Stands in for the second picture model: it knows a wound in everything that is not black, blurred or not."""
+
+    id = "wounds"
+
+    def __init__(self, lead):
+        self.lead = lead
+
+    def scores(self, frames):
+        return [{"c_gore": -3.0 + self.lead, "c_neutral": -3.0, **dict.fromkeys(("c_carcass", "c_blood", "c_behead"), -9.0)} for _ in frames]
+
+
+@pytest.mark.parametrize("lead, reported", [(1.0, True), (-1.0, False)])
+def test_violence_that_is_recognised_through_the_blur_is_reported(rendered, tmp_path, lead, reported):
+    path = shutil.copy(rendered[0], tmp_path / "source.mp4")
+    info, ws = pipeline.open_video(path)
+    edl = make_edl(info, (2, 4, [{"type": "blur_full"}], {"category": "gore"}), (4.5, 5.5, [{"type": "blur_full"}], {"category": "kissing"}))
+    result, _ = pipeline.render_edl(info, ws, POLICY, edl, tmp_path / "out.mp4")
+    report = verify(info, ws, POLICY, edl, result.output, suite=Suite(concepts=Wounds(lead)))
+    look = next(c for c in report["checks"] if c["check"] == "second_look")
+    assert [p for p in look.get("problems", []) if "through the blur" in p] == (["d1: violence can still be recognised through the blur at 0:00:02.00 (4 of 4 pictures)"] if reported else [])
+
+
+def test_recognisable_intimacy_in_a_masked_picture_is_still_reported(rendered, tmp_path):
+    class Residual:
+        id = "residual"
+
+        def scores(self, frames):
+            return [{"sex": 0.8} for _ in frames]
+
+    info, ws = pipeline.open_video(shutil.copy(rendered[0], tmp_path / "source.mp4"))
+    # The original misclassification must not suppress the second look.
+    edl = make_edl(info, (2, 4, [{"type": "blur_full"}], {"category": "gore"}))
+    result, _ = pipeline.render_edl(info, ws, POLICY, edl, tmp_path / "out.mp4")
+    report = verify(info, ws, POLICY, edl, result.output, suite=Suite(clip=Residual()))
+    look = next(c for c in report["checks"] if c["check"] == "second_look")
+    assert look["status"] == "uncertain"
+    assert any("intimacy can still be recognised" in p for p in look["problems"])
+
+
+def test_a_blur_that_leaves_the_shapes_is_reported(tmp_path):
+    from test_render import scenery
+
+    path = scenery(tmp_path / "scenery.mp4", 4)
+    info, ws = pipeline.open_video(path)
+    edl = make_edl(info, (1, 3, [{"type": "blur_full"}]))
+    good, _ = pipeline.render_edl(info, ws, POLICY, edl, tmp_path / "good.mp4")
+    soft = tmp_path / "soft.mp4"  # one with 32 cells across, as earlier versions made it
+    run(ffmpeg_base() + ["-i", path, "-vf", "split[a][b];[b]scale=32:18:flags=area,gblur=sigma=1.1,scale=640:360:flags=bilinear[c];[a][c]overlay=enable='between(t,0.99,2.98)'",
+                         "-c:v", "libx264", "-crf", "12", "-pix_fmt", "yuv420p", soft])  # fmt: skip
+    blurs = lambda out: next(c for c in verify(info, ws, POLICY, edl, out)["checks"] if c["check"] == "blurs")  # noqa: E731
+    assert blurs(good.output)["status"] == "pass"
+    assert blurs(soft)["status"] == "uncertain" and "too soft a blur" in blurs(soft)["problems"][0]
+
+
+def test_a_blur_beside_a_cut_is_no_wrong_picture(rendered, tmp_path):
+    path = shutil.copy(rendered[0], tmp_path / "source.mp4")
+    info, ws = pipeline.open_video(path)
+    edl = make_edl(info, (1, 2, CUT), (2, 3, [{"type": "blur_full"}]))
+    result, _ = pipeline.render_edl(info, ws, POLICY, edl, tmp_path / "out.mp4")
+    checks = {c["check"]: c["status"] for c in verify(info, ws, POLICY, edl, result.output)["checks"]}
+    assert checks["cuts"] == checks["blurs"] == "pass"
+
+
 class Skin:
     """Like the real model: a blurred disc still has the colour of a disc."""
 

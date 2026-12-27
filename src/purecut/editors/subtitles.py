@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import re
 import uuid
 from dataclasses import dataclass, field
@@ -188,20 +189,29 @@ def save(subs: pysubs2.SSAFile, path: Path) -> None:
     path.write_text(subs.to_string(fmt), encoding="utf-8")
 
 
+CARD_FADE = 500  # milliseconds
+CARD_LOOK = 2  # raise when cards look different, so that stored ones are made again
+
+
 def card_ass(text: str, width: int, height: int, seconds: float, language: str = "en") -> str:
-    """A respectful full-screen text card. libass shapes Arabic and wraps the lines."""
-    size = max(18, round(height * 0.05))
-    margin = round(width * 0.12)
+    """A quiet full-screen text card: a short line, the text in a serif face, soft fades. libass shapes Arabic and wraps the lines."""
+    size = max(18, round(height * 0.048))
+    margin = round(width * 0.16)  # about 50 letters per line, the width people read without moving the head
     clean = text.replace("{", "(").replace("}", ")").replace("\\", "/").replace("\n", "\\N")
-    font = "Segoe UI" if is_arabic(text) else "Arial"
-    fade = min(400, round(seconds * 150))
+    font = "Segoe UI" if is_arabic(text) else "Georgia"
+    fade = min(CARD_FADE, round(seconds * 150))
     stamp = f"{int(seconds // 3600)}:{int(seconds % 3600 // 60):02d}:{seconds % 60:05.2f}"
+    rows = max(1, math.ceil(len(clean) * size * 0.46 / (width - 2 * margin)))
+    top = round(height / 2 - rows * size * 0.62 - size * 1.5)  # the line sits above the text, wherever its first row is
+    half, thick = round(width * 0.02), max(1, round(height / 540))
     return (
         "[Script Info]\nScriptType: v4.00+\nWrapStyle: 0\n"
         f"PlayResX: {width}\nPlayResY: {height}\n\n[V4+ Styles]\n"
         "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, "
         "StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\n"
-        f"Style: Card,{font},{size},&H00E8E8E8,&H00E8E8E8,&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,0,0,5,{margin},{margin},{margin},1\n\n"
+        f"Style: Card,{font},{size},&H00E4E4E4,&H00E4E4E4,&H00000000,&H00000000,0,0,0,0,100,100,{size * 0.01:.2f},0,1,0,0,5,{margin},{margin},{margin},1\n\n"
         "[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n"
         f"Dialogue: 0,0:00:00.00,{stamp},Card,,0,0,0,,{{\\fad({fade},{fade})}}{clean}\n"
+        f"Dialogue: 0,0:00:00.00,{stamp},Card,,0,0,0,,{{\\an7\\pos({width // 2},{top})\\fad({fade},{fade})\\1c&H8A8A8A&\\p1}}"
+        f"m {-half} 0 l {half} 0 {half} {thick} {-half} {thick}{{\\p0}}\n"
     )

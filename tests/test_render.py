@@ -3,6 +3,7 @@
 import hashlib
 import json
 
+import cv2
 import numpy as np
 import pytest
 from conftest import NTSC, barcodes, decode, pcm, tone
@@ -13,8 +14,10 @@ from purecut.core import edl as edlmod
 from purecut.core.errors import InvalidEDL, InvalidMedia, UsageError
 from purecut.core.media import probe
 from purecut.core.policy import load_policy
+from purecut.core.proc import ffmpeg_base, run
 from purecut.core.resolve import build_plan
 from purecut.core.workspace import Workspace
+from purecut.verify import SHAPE, SHAPE_LEFT, _detail_left
 
 POLICY = load_policy()
 
@@ -55,6 +58,26 @@ def region(spec, a, b, step=1 / 24, pad=0.0):
             keys.append({"t": round(t, 4), "box": [x - w * pad, y - h * pad, w * (1 + 2 * pad), h * (1 + 2 * pad)]})
         t += step
     return {"keyframes": keys, "shape": "ellipse"}
+
+
+def test_skipping_a_long_opening_does_not_buffer_the_cut(clip):
+    from purecut.editors.audio import Editor, SourceAudio
+
+    info = probe(clip[0])
+    track = info.audio[0]
+    src = SourceAudio(info, track)
+    try:
+        start = 9 * src.sr
+        block = Editor(src, track, [], {}, 0.012).block(start, start + src.sr)
+        assert len(src.buf) < 5 * src.sr
+        assert len(src.get(start - 2 * src.sr, start)) == 2 * src.sr
+        reference = SourceAudio(info, track)
+        try:
+            assert np.array_equal(block, reference.get(0, start + src.sr)[start:])
+        finally:
+            reference.close()
+    finally:
+        src.close()
 
 
 def test_cut_is_frame_accurate_and_keeps_sync(clip):
@@ -119,6 +142,41 @@ def test_full_blur_and_exact_restore(clip):
         assert sharp(out[n]) > 0.8 * sharp(src[n])
     for n in (48, 60, 71):
         assert sharp(out[n]) < 0.35 * sharp(src[n])
+
+
+def scenery(path, seconds=2):
+    """Generated clouds in red: shapes of every size, each as strong as it is in photographs. The opposite of a flat test card."""
+    rng = np.random.default_rng(7)
+    far = np.hypot(np.fft.fftfreq(360)[:, None] * 360, np.fft.fftfreq(640)[None, :] * 640)
+    clouds = np.fft.ifft2(np.exp(2j * np.pi * rng.random((360, 640))) / np.maximum(far, 1.0)).real
+    grey = np.clip(110 + 45 * clouds / clouds.std(), 0, 255)
+    cv2.imwrite(str(path.with_suffix(".png")), np.stack([0.4 * grey, 0.4 * grey, grey], axis=2).astype(np.uint8))
+    run(ffmpeg_base() + ["-loop", "1", "-framerate", "24", "-i", path.with_suffix(".png"), "-t", str(seconds), "-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "12", path])
+    return path
+
+
+@pytest.mark.parametrize("box", [None, [0.05, 0.1, 0.8, 0.85], [0.35, 0.2, 0.3, 0.5]])
+def test_a_blur_leaves_no_shapes_however_large_the_hidden_area_is(tmp_path, box):
+    """The size of the patches follows what is hidden: with a fixed one a small wound was unreadable, but a scene that fills the picture was not."""
+    path = scenery(tmp_path / "scenery.mp4")
+    action = {"type": "blur_region", "regions": [{"keyframes": [{"t": 0, "box": box}], "shape": "rect"}]} if box else {"type": "blur_full"}
+    res, plan = go(path, (0, 2, [action]))
+    before, after = decode(path, gray=True)[20], decode(res.output, gray=True)[20]
+    area = box or (0, 0, 1, 1)
+    assert _detail_left(before, after, area) < 0.1 and _detail_left(before, after, area, SHAPE) < 0.6 * SHAPE_LEFT
+    # What earlier versions did, a cell of 1/32 of the picture, fails the check that now watches over it.
+    small = cv2.GaussianBlur(cv2.resize(before, (32, 18), interpolation=cv2.INTER_AREA), (0, 0), 1.1)
+    if not box or box[2] > 0.5:
+        assert _detail_left(before, cv2.resize(small, (640, 360)), area, SHAPE) > SHAPE_LEFT
+
+
+def test_the_colour_of_blood_goes_with_the_shape_and_other_blurs_keep_theirs(tmp_path):
+    path = scenery(tmp_path / "scenery.mp4")
+    colourful = lambda f: float((f.max(axis=2).astype(int) - f.min(axis=2)).mean())  # noqa: E731
+    plain, _ = go(path, (0, 2, [{"type": "blur_full"}]), out=tmp_path / "plain.mp4")
+    faded, _ = go(path, (0, 2, [{"type": "blur_full", "colour": 0.35}]), out=tmp_path / "faded.mp4")
+    had, kept, left = (colourful(decode(p)[20]) for p in (path, plain.output, faded.output))
+    assert kept > 0.6 * had and left < 0.55 * kept
 
 
 def test_ntsc_mkv_with_everything_at_once(tmp_path):
