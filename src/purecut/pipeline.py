@@ -40,6 +40,7 @@ class AnalyzeOptions:
     whisper: str | None = None  # model size; default: the best one installed
     audio_tracks: list[int] | None = None  # default: all of them, or only the main one when there are more than three
     thorough: bool = False  # also score every person separately in every sampled picture
+    sampling: str = "off"
 
 
 def open_video(path: str | Path, workdir: str | Path | None = None) -> tuple[MediaInfo, Workspace]:
@@ -71,11 +72,16 @@ def analyze(
     seen = scan(info, frames, ws, suite.frame_models, opt.rate, progress)
     write_json(ws.path("shots.json"), seen["shots"])
     if suite.frame_models:
+        from .analyzers.stagger import widen
+
+        seen = widen(info, frames, ws, seen, suite.frame_models, opt.sampling, progress)
+        extra = sum(bool(s.get("extra")) for s in seen["samples"])
+        schedule = f", {extra} extra ({opt.sampling})" if opt.sampling != "off" else ""
         doc = visual.visual_signals(info, frames, ws, seen, suite, progress)
         gone = f"; missing models: {', '.join(suite.missing)}" if suite.missing else ""
         coverage["visual"] = {
             "status": "partial" if suite.missing else "done", "providers": suite.names,
-            "detail": f"{len(seen['samples'])} pictures, {opt.rate:g} per second{gone}. Explicit scenes, kissing, intimacy and gore are judged by general picture models, which can miss things",
+            "detail": f"{len(seen['samples'])} pictures, {opt.rate:g} per second base{schedule}{gone}. Explicit scenes, kissing, intimacy and gore are judged by general picture models, which can miss things",
         }  # fmt: skip
     else:
         doc = {"version": "1.0", "source": {"provider": "none"}, "signals": []}

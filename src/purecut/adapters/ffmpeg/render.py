@@ -33,7 +33,7 @@ from ...editors import subtitles as subs_edit
 from ...editors.masks import MaskPainter, longest_side, mask_size
 from .hdr import read_static, x265_params
 
-RENDER_VERSION = 5
+RENDER_VERSION = 6
 BLUR_LOOK = 3  # raised when a blur looks different, so that only blurred pieces are made again
 CELLS = 10  # this many patches along the longest side of what is hidden. People recognise a scene in 32 x 32 coloured pixels
 MAX_CHUNK = 60.0  # seconds

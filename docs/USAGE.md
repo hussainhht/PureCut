@@ -116,14 +116,25 @@ PureCut stored for that video. The video itself is not touched.
 
 ## Additional quality checks
 
+For an existing analysis, try `purecut analyze "Film.mkv" --sampling stagger` to score midpoints between ordinary samples.
+The alternative `--sampling adaptive` targets skipped shots and paired changes, but camera motion can hide them.
+Both options are experimental and available with `edit`. The default is off. For a new high-density analysis compare
+`--fps 4`. More observations can produce extra false alarms. See [the sampling experiment](sessions/session-02/07_VISUAL_INTELLIGENCE.md).
+
+
 Use `purecut verify "Film.mkv" -o "copy.mp4" --audit-samples 40 --json` for a separate sample of actual output frames alongside the usual checks.
 The local nsfw-levels model scores these even where the first pass proposed nothing. The budget is 1 to 1000, with zero disabling the extra work.
 Read sample_audit for output and source seconds, scores and uncertainty. Cards have no source picture. Sparse samples can miss short appearances.
 
-Verification uses the newest render snapshot matching the output path. Use `--edl FILE` to specify another reference.
+Use `--audit-tiles 4` for four separately timed frames with four overlapping views each. Read `tile_audit` for boxes and times.
+This is additional review with the same classifier. It cannot authorize an edit.
+
+Verification uses the newest render snapshot matching the output path. New CLI snapshots check the video fingerprint
+and edit-list digest. Older records only match paths. Use `--edl FILE` to specify another reference.
 If you replace a file outside PureCut, check the snapshot yourself. `--fresh` bypasses source and output picture-score caches.
-Center-only edits and sound too short or quiet for comparison are uncertain.
+Center-only edits use the isolated front center channel when both layouts support it. Unknown layouts and insufficient audio remain uncertain.
 
 `purecut edit` accepts the same sample budget. Up to three automatic corrections can follow the first render.
-The planner uses stored findings and the renderer reuses unchanged chunks. See the stop reason and pass counts under repair in verify.json.
+The planner uses stored findings and the renderer reuses unchanged chunks. The prior version is restored if a retry
+fails to reduce findings or worsens a check. See `repair.selected_pass` (zero-based), pass summaries and stop reason in verify.json.
 A sample-only alert never authorizes an edit. Review unresolved findings before using the result.

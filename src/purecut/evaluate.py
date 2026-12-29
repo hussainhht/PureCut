@@ -58,6 +58,22 @@ def _score(rule: str, labels: list[Interval], found: list[Interval], bounds: lis
     def times(spans: list[Interval]) -> list[dict]:
         return [{"rule": rule, "start": a, "end": b} for a, b in spans]
 
+    # Boundary error is meaningful for unambiguous one-to-one overlaps only.
+    # Count merges, splits and misses separately through the interval metrics.
+    pairs = []
+    j = 0
+    for i, (a, b) in enumerate(labels):
+        while j < len(found) and found[j][1] <= a:
+            j += 1
+        if j == len(found):
+            break
+        start, end = found[j]
+        if start >= b or (j + 1 < len(found) and found[j + 1][0] < b):
+            continue
+        if (i and labels[i - 1][1] > start) or (i + 1 < len(labels) and labels[i + 1][0] < end):
+            continue
+        pairs.append((abs(start - a), abs(end - b)))
+
     missing = subtract(labels, widen(found))
     extra = subtract(found, widen(labels))
     # Only a gap equal to the entire labelled interval is an event miss.
@@ -65,6 +81,9 @@ def _score(rule: str, labels: list[Interval], found: list[Interval], bounds: lis
     missed_seconds = _seconds(subtract(labels, found))
     excess_seconds = _seconds(subtract(found, labels))
     return {
+        "boundary_pairs": len(pairs),
+        "start_error_seconds": math.fsum(x for x, _ in pairs),
+        "end_error_seconds": math.fsum(y for _, y in pairs),
         "labelled": len(labels),
         "found": len(found),
         "labelled_seconds": _seconds(labels),
@@ -123,13 +142,15 @@ def evaluate(found: list[dict], truth: dict, *, tolerance: float = 0.5) -> dict:
     labels, predictions = group(truth["labels"]), group(found)
     rules = {key: _score(key, spans, predictions[key], bounds, tolerance) for key, spans in labels.items()}
     overall = {}
-    for key in ("labelled", "found", "events_hit", "events_missed"):
+    for key in ("boundary_pairs", "labelled", "found", "events_hit", "events_missed"):
         overall[key] = sum(row[key] for row in rules.values())
-    for key in ("labelled_seconds", "found_seconds", "covered_seconds", "missed_seconds", "excess_seconds", "false_alarm_seconds"):
+    for key in ("start_error_seconds", "end_error_seconds", "labelled_seconds", "found_seconds", "covered_seconds", "missed_seconds", "excess_seconds", "false_alarm_seconds"):
         overall[key] = math.fsum(row[key] for row in rules.values())
     for key in ("missed", "false_alarms"):
         overall[key] = sorted((span for row in rules.values() for span in row[key]), key=lambda s: s["start"])
     for row in [*rules.values(), overall]:
+        for edge in ("start", "end"):
+            row[f"{edge}_mae_seconds"] = row[f"{edge}_error_seconds"] / row["boundary_pairs"] if row["boundary_pairs"] else None
         row["time_recall"] = row["covered_seconds"] / row["labelled_seconds"] if row["labelled_seconds"] else None
         row["time_precision"] = row["covered_seconds"] / row["found_seconds"] if row["found_seconds"] else None
         row["event_recall"] = row["events_hit"] / row["labelled"] if row["labelled"] else None

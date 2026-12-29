@@ -1,0 +1,11 @@
+# Independent output checks and recovery
+
+Use `purecut verify SOURCE -o EDITED --audit-samples 12 --audit-tiles 4 --json`. The two schedules inspect output pixels at 37% and 81% of each time stratum. The tile path uses four overlapping 60%-by-60% crops. It bypasses first-pass proposals, scores and exclusions. Observations include normalized boxes and mapped times. Missing models return not_run. Invalid responses or credible alerts require review. Both paths still use Freepik. There is no claim of independent model errors.
+
+A scripted area detector missed a 1% corner marker on the whole image and flagged one of four crops. This demonstrates the inspection route only. Generated 5.1 files retained a stereo bed and either retained or removed center audio. Both mixed comparisons were above the uncertainty threshold. Isolated center verification failed the leak and passed the mute. Unrecognized layouts remain uncertain. Surround bleed and semantic meaning remain open.
+
+New CLI render records carry the media fingerprint and a stable SHA-256 digest of the EDL. Automatic selection rejects changed media or snapshots. An explicit --edl retains manual control. Legacy rows remain path-based. The normal media fingerprint reads all bytes up to 256 MiB and samples 128 MiB above that limit. It cannot detect all same-size replacements. External subtitle files are checked separately, outside the video fingerprint.
+
+Correction attempts keep a hard link to the prior video or a copy if linking fails. FFmpeg replaces the video atomically. Subtitles and mutable reports have separate backups. A candidate needs fewer new findings, matching check names, no newly worsened status or increased per-check problem count, and no technical failure. At most three corrections run. A rejected trial restores the previous EDL, signals, output, sidecars and reports. Only accepted trials enter history. The JSON records the selected zero-based pass. This is rollback for normal errors and exceptions, without crash-safe multi-file transactions. The score does not measure narrative harm.
+
+Existing decode, cut, mute, subtitle, untouched-area, timing, speech and visual checks remain. No automatic story-continuity certification is possible.

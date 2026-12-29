@@ -8,6 +8,8 @@ A picture is masked when any part of the time it is on screen belongs to the ope
 
 from __future__ import annotations
 
+from bisect import bisect_right
+from operator import itemgetter
 from typing import Iterable
 
 import numpy as np
@@ -85,7 +87,14 @@ class MaskPainter:
                 if not shown(region.get("start", -1e9), region.get("end", 1e9)):
                     continue
                 last = max(t, until - self.dt)  # later than t only when one mask serves several pictures
-                box = hull(box_at(region, x) for x in (t - self.dt, t, last, last + self.dt))
+                # A reversal inside a long display interval can lie outside both endpoint boxes.
+                keys = region["keyframes"]
+                boxes = [box_at(region, x) for x in (t - self.dt, t, last, last + self.dt)]
+                i = bisect_right(keys, t, key=itemgetter("t"))
+                while i < len(keys) and keys[i]["t"] < until:
+                    boxes.append(keys[i]["box"])
+                    i += 1
+                box = hull(boxes)
                 self._draw(out, box, region.get("shape", "ellipse"), op.feather)
         return (out * 255.0 + 0.5).astype(np.uint8)
 

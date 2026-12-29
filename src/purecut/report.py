@@ -76,6 +76,8 @@ def markdown(edl: dict, policy: Policy, verification: dict | None = None, render
         out.append(f"- {weak} weak signal(s) stayed under the review threshold and were not edited (listed in edl.json)")
     out += [f"- {clock(n['start']) + ' ' if 'start' in n else ''}{n['text']}" for n in notes]
     if verification:
+        if verification.get("output_fingerprint"):
+            out += ["", f"Output fingerprint `{verification['output_fingerprint']}`, EDL digest `{verification['edl_hash']}`."]
         out += ["", f"## Second check: {verification['result'].replace('_', ' ')}", "", "| Check | Result | Detail |", "|---|---|---|"]
         out += [f"| {c['check'].replace('_', ' ')} | {c['status'].replace('_', ' ')} | {c['detail']} |" for c in verification["checks"]]
         for c in verification["checks"]:

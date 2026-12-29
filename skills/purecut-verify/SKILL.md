@@ -24,7 +24,10 @@ Pictures that are the same as in the original keep the scores they have there; `
 
 Add `--audit-samples 40` for optional output sampling independent of earlier proposals.
 Report sample_audit uncertainty with output times. This uses the detailed nudity classifier and does not assess non-verbal audio.
-The CLI selects the latest matching render snapshot by path. Use `--edl FILE` for an explicit reference.
+For small background regions, `--audit-tiles 4` checks four overlapping crops on each of four independently chosen frames.
+Report tile_audit observations as review cues. The same classifier can repeat mistakes.
+The CLI selects the latest matching render snapshot by path and checks the media fingerprint and edit-list digest when recorded.
+If an automatic repair was reverted, report the selected pass and its remaining issues. Use `--edl FILE` for an explicit reference.
 
 ## Reading the result
 

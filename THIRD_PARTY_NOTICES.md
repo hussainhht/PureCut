@@ -53,6 +53,7 @@ SOFTWARE.
 | opencv-python-headless | Apache-2.0 (OpenCV); its wheels contain FFmpeg libraries under LGPL-2.1 | tracking, masks |
 | jsonschema, pysubs2 | MIT | edit list, subtitles |
 | faster-whisper, CTranslate2 | MIT | speech (optional) |
+| [PyAV](https://github.com/PyAV-Org/PyAV) | BSD-3-Clause wrapper | optional speech dependency. Check the actual FFmpeg libraries, their build flags, licenses and notices separately before distributing wheels or binaries. |
 | ONNX Runtime | MIT | picture models and word edges (optional) |
 | tokenizers | Apache-2.0 | picture models (optional) |
 
@@ -88,7 +89,7 @@ SOFTWARE.
 
 ## Data made with the models
 
-`src/purecut/analyzers/data/concepts.npz` and `clip-prompts.npz` hold numbers that SigLIP 2 and CLIP produced for our own descriptions
+`src/purecut/analyzers/data/concepts.npz`, `lookalikes.npz`, `clothes.npz` and `clip-prompts.npz` hold numbers that SigLIP 2 and CLIP produced for our own descriptions
 (`tools/embed_concepts.py`).
 `typical-look.npy` is an average that CLIP produced for Sintel, Tears of Steel (Blender Foundation, CC BY 3.0) and The Kiss (1896,
 public domain). Neither contains pictures.

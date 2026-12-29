@@ -87,8 +87,10 @@ def suspicious(samples: list[dict], shots: list, step: float) -> list[Spot]:
             labels = frozenset([rule.label for rule in RULES if raw_score(r, rule.label) >= rule.look] + ["sex"] * (evidence.sexual(r) >= evidence.SEX_LOOK))
             if labels:
                 spots.append(Spot(max(a, r["t"] - step), min(b, r["t"] + step), labels))
-        if len(rows) < 2 and b - a > 0.1 and any(s.end >= a - 1.0 for s in out[-1:]):
-            spots = [Spot(a, b, out[-1].labels)]  # a flash next to something suspicious: most blows last less than a second
+        regular = sum(not r.get("extra") for r in rows)  # extra samples (stagger.py) must not switch this off, and what they saw counts too
+        if regular < 2 and b - a > 0.1 and any(s.end >= a - 1.0 for s in out[-1:]):
+            own = frozenset().union(*(s.labels for s in spots))
+            spots = [Spot(a, b, out[-1].labels | own)]  # a flash next to something suspicious: most blows last less than a second
         joined: list[Spot] = []
         for s in spots:
             last = joined[-1] if joined else None
@@ -668,7 +670,8 @@ def explicit_scenes(scan: dict, rows: list[dict]) -> list[dict]:
 
 
 def _scenes(scan: dict) -> list[tuple[int, int]]:
-    return scenes.scenes(scan["shots"], scenes.looks(scan["samples"], scan["shots"]))
+    regular = [s for s in scan["samples"] if not s.get("extra")]  # extra samples (stagger.py) do not move the borders of scenes
+    return scenes.scenes(scan["shots"], scenes.looks(regular, scan["shots"]))
 
 
 def _judged(rows: list[dict], shots: list) -> list[Shot]:

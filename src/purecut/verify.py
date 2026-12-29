@@ -24,8 +24,9 @@ from .core.policy import Policy
 from .core.proc import Progress, ffmpeg_base, no_progress, run
 from .core.resolve import RenderPlan, build_plan
 from .core.timeline import CardItem, merge, overlap, subtract
-from .core.workspace import Workspace, read_json, write_json
+from .core.workspace import Workspace, read_json, stable_hash, write_json
 from .editors import subtitles as subs
+from .editors.audio import CENTER
 from .editors.masks import MaskPainter, box_at
 
 SR = 16000
@@ -37,7 +38,7 @@ STATUS = ("fail", "uncertain", "not_run", "pass", "not_applicable")
 
 def verify(
     info: MediaInfo, ws: Workspace, policy: Policy, edl: dict, out_path: str | Path, *, suite: Suite | None = None,
-    asr: speech.Transcriber | None = None, rate: float = 2.0, full_decode: bool = True, fresh: bool = False, audit_samples: int = 0, progress: Progress = no_progress,
+    asr: speech.Transcriber | None = None, rate: float = 2.0, full_decode: bool = True, fresh: bool = False, audit_samples: int = 0, audit_tiles: int = 0, progress: Progress = no_progress,
 ) -> dict:  # fmt: skip
     """`fresh`: score every picture of the output again, also those that are the same as in the source."""
     plan = build_plan(edl, info, ws.frames(), policy)
@@ -48,7 +49,10 @@ def verify(
     checks += [v.look_again(suite, rate, fresh), v.listen_again(asr)]
     if audit_samples:
         checks.append(v.audit(suite, audit_samples))
+    if audit_tiles:
+        checks.append(v.audit(suite, audit_tiles, tiles=True))
     report = {
+        "output_fingerprint": out.fingerprint, "edl_hash": stable_hash(edl, 64),
         "output": str(out.path), "source": info.path, "result": min((c["status"] for c in checks), key=STATUS.index),
         "checks": checks, "statement": policy.data["claims"]["statement"],
         "unresolved": [d["id"] for d in edlmod.unresolved(edl)],
@@ -129,12 +133,13 @@ class _Verifier:
             for f, item in group:
                 yield f, item, pairs.get(f)
 
-    def sound(self, which: str, track: int) -> np.ndarray:
+    def sound(self, which: str, track: int, center: bool = False) -> np.ndarray:
         """Mono 16 kHz. For the output, track is the position among the tracks that were kept."""
-        if (which, track) not in self.pcm:
+        key = (which + "_center" if center else which, track)
+        if key not in self.pcm:
             m, w = (self.info, self.ws) if which == "source" else (self.out, self.out_ws)
-            self.pcm[which, track] = speech.extract_pcm(m, m.audio[track], w)
-        return self.pcm[which, track]
+            self.pcm[key] = speech.extract_pcm(m, m.audio[track], w, center=center)
+        return self.pcm[key]
 
     def kept_tracks(self) -> list[tuple[int, int]]:
         return [(t, k) for k, t in enumerate(self.plan.audio_tracks) if k < len(self.out.audio)]
@@ -266,11 +271,12 @@ class _Verifier:
                     if b <= a:
                         continue
                     where = f"{op.decision} track {t} at {clock(a)}"
-                    if op.channels == "center":
+                    center = op.channels == "center"
+                    if center and (getattr(self.out.audio[k], "layout", "") not in CENTER or self.info.audio[t].layout not in CENTER):
                         unsure.append(f"{where}: mono comparison cannot isolate the center channel")
                         continue
                     pad = min(0.03, (b - a) / 5)
-                    left = self._similar(t, k, a + pad, b - pad, pos + (a - start) + pad)
+                    left = self._similar(t, k, a + pad, b - pad, pos + (a - start) + pad, center=center)
                     if left is None:
                         unsure.append(f"{where}: too short, quiet or incomplete for comparison")
                         continue
@@ -299,18 +305,18 @@ class _Verifier:
             problems.append(f"Sound is off by up to {max(lags, key=abs) * 1000:.0f} ms")
         return _check("untouched_parts", problems, f"{len(points)} unedited places compared", max_sync_error_ms=round(1000 * max(map(abs, lags), default=0.0), 1))
 
-    def _segment(self, track: int, k: int, a: float, b: float, output: float | None = None) -> tuple[np.ndarray, np.ndarray] | None:
+    def _segment(self, track: int, k: int, a: float, b: float, output: float | None = None, *, center=False) -> tuple[np.ndarray, np.ndarray] | None:
         t = self.plan.timeline.to_output(a) if output is None else output
         if t is None:
             return None
-        x = np.asarray(self.sound("source", track)[round(a * SR) : round(b * SR)], np.float32)
+        x = np.asarray(self.sound("source", track, center)[round(a * SR) : round(b * SR)], np.float32)
         t += self.shift
-        y = np.asarray(self.sound("output", k)[max(0, round(t * SR)) : round(t * SR) + len(x)], np.float32)
+        y = np.asarray(self.sound("output", k, center)[max(0, round(t * SR)) : round(t * SR) + len(x)], np.float32)
         return (x, y) if len(x) == len(y) and len(x) > SR // 50 else None
 
-    def _similar(self, track: int, k: int, a: float, b: float, output: float) -> float | None:
+    def _similar(self, track: int, k: int, a: float, b: float, output: float, *, center=False) -> float | None:
         """Largest normalised correlation within ±15 ms: 1 means the original sound is still there."""
-        pair = self._segment(track, k, a, b, output)
+        pair = self._segment(track, k, a, b, output, center=center)
         if pair is None or float(np.abs(pair[0]).max()) < 150:
             return None
         x, y = (v - v.mean() for v in pair)
@@ -351,9 +357,9 @@ class _Verifier:
                 problems.append(f"{f.source}: {len(late)} cue(s) after the end of the video")
         return _check("subtitles", problems, f"{len(files)} track(s) read again")
 
-    def audit(self, suite: Suite | None, budget: int) -> dict:
+    def audit(self, suite: Suite | None, budget: int, *, tiles: bool = False) -> dict:
         """A separate sample of actual output pixels, independent of proposals and cached scores."""
-        name = "sample_audit"
+        name = "tile_audit" if tiles else "sample_audit"
         if not suite or not suite.levels:
             return _skip(name, "not_run", "Sample audit requires the local nsfw-levels model")
         if not 1 <= budget <= 1000:
@@ -361,9 +367,10 @@ class _Verifier:
         # Offset each stratum from its midpoint to avoid a regular scan on whole seconds.
         frames, shift = self.out_frames, self.shift
         start = frames.time(0)
-        targets = [frames.index_shown_at(start + (i + 0.37) * (frames.end - start) / budget) for i in range(budget)]
+        phase = 0.81 if tiles else 0.37
+        targets = [frames.index_shown_at(start + (i + phase) * (frames.end - start) / budget) for i in range(budget)]
         indices = sorted(set(targets))
-        size = fit(self.out, 640)
+        size = fit(self.out, 960 if tiles else 640)
         unsure, observations = [], []
         for offset in range(0, len(indices), 4):
             batch = indices[offset : offset + 4]
@@ -372,12 +379,24 @@ class _Verifier:
                 picture = _frames(self.out, frames, [f], size, rgb=True).get(f)
                 if picture is None:
                     unsure.append(f"Could not decode output at {clock(frames.time(f))}")
+                elif tiles:
+                    # Overlap by 20% so a small target on the centre line stays intact.
+                    h, w = picture.shape[:2]
+                    dh, dw = (3 * h + 4) // 5, (3 * w + 4) // 5
+                    for y in (0, h - dh):
+                        for x in (0, w - dw):
+                            pictures.append((f, [x / w, y / h, dw / w, dh / h], picture[y:y + dh, x:x + dw]))
                 else:
-                    pictures.append((f, picture))
-            scores = suite.levels.scores([pic for _, pic in pictures]) if pictures else []
-            if len(scores) != len(pictures):
-                unsure.append("Incomplete model response")
-            for (f, _), row in zip(pictures, scores):
+                    pictures.append((f, None, picture))
+            scored = []
+            for i in range(0, len(pictures), 4):
+                group = pictures[i:i + 4]
+                scores = suite.levels.scores([pic for _, _, pic in group])
+                if len(scores) != len(group):
+                    unsure.append("Incomplete model response")
+                    continue
+                scored.extend(zip(group, scores))
+            for (f, box, _), row in scored:
                 t = frames.time(f)
                 src = self.plan.timeline.to_source(max(0.0, t - shift))
                 medium, high = row.get("medium"), row.get("high")
@@ -385,12 +404,17 @@ class _Verifier:
                     unsure.append(f"Invalid model score at output {clock(t)}")
                     continue
                 score = float(medium) + float(high)
+                if score > 1.0001:
+                    unsure.append(f"Inconsistent probabilities at output {clock(t)}")
+                    continue
                 observations.append({"output": t, "source": src, "medium": float(medium), "high": float(high)})
+                if box is not None:
+                    observations[-1]["box"] = box
                 if score >= 0.5:
                     where = clock(src) if src is not None else "story card"
                     unsure.append(f"Possible residual nudity at output {clock(t)} (source {where}, model score {score:.2f})")
             self.progress("audit", (offset + len(batch)) / len(indices), "independent output samples")
-        return _check(name, [], f"{len(observations)} distinct output frames checked outside the proposal pipeline",
+        return _check(name, [], f"{len(observations)} output views checked outside the proposal pipeline",
                       unsure=unsure, model=suite.levels.id, observations=observations)
 
     def _reuse(self, suite: Suite, rate: float) -> dict:

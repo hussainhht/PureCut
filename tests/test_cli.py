@@ -262,3 +262,32 @@ def test_only_long_commands_step_back_and_only_as_a_program(monkeypatch, tmp_pat
     assert asked == ["verify"]
     cli.main(["verify", str(tmp_path / "none.mp4")])  # called from another program: its priority is its own business
     assert asked == ["verify"]
+
+
+
+def test_repair_reverts_new_failure_with_no_new_findings(movie, tmp_path, call, monkeypatch):
+    from purecut.core.media import fingerprint
+    from purecut.verify import _Verifier
+
+    passes = iter([Scripted(), Scripted(word("damn", 1.5, 1.9)), Scripted()])
+    monkeypatch.setattr(cli, "_detectors", lambda args: (vision.Suite(), next(passes)))
+    original = _Verifier.blurs
+    checked = []
+
+    def regress(self):
+        checked.append(self.out.fingerprint)
+        if len(checked) == 2:
+            return {"check": "blurs", "status": "fail", "problems": ["test regression"], "detail": "test"}
+        return original(self)
+
+    monkeypatch.setattr(_Verifier, "blurs", regress)
+    out = tmp_path / "retry.mp4"
+    result = call("edit", movie, "--yes", "--no-vision", "-o", out, code=7)["verify"]
+    assert len(checked) == 2 and checked[0] != checked[1]
+    assert result["repair"]["stop"] == "reverted_no_improvement"
+    assert result["repair"]["selected_pass"] == 0
+    assert result["output_fingerprint"] == fingerprint(out) == checked[0]
+    ws = next((tmp_path / "work area").iterdir())
+    assert read_json(ws / "verify.json") == result
+    assert read_json(ws / "renders/r001.json")["edl_hash"] == result["edl_hash"]
+    assert not (ws / "renders/r002.json").exists()

@@ -13,11 +13,12 @@ from pathlib import Path
 
 from . import __version__, report
 from .core import edl as edlmod
+from .core.media import fingerprint
 from .core.jobs import record_render, renders
 from .core import models
 from .core.errors import PureCutError, UsageError
 from .core.policy import Policy, load_policy
-from .core.workspace import Workspace, read_json, write_json
+from .core.workspace import Workspace, read_json, stable_hash, write_json
 
 OK, ERROR, USAGE, REVIEW, MISSING, MEDIA, BAD_EDL, NOT_VERIFIED = range(8)
 
@@ -131,7 +132,7 @@ def analyze(a, out: Out) -> int:
     info, ws = _open(a)
     suite, asr = _detectors(a)
     tracks = None if a.audio_tracks in (None, "auto") else [s.ordinal for s in info.audio] if a.audio_tracks == "all" else _ints(a.audio_tracks)
-    opt = AnalyzeOptions(rate=a.fps, vision=not a.no_vision, speech=not a.no_speech, language=a.language, whisper=a.whisper, audio_tracks=tracks, thorough=a.thorough)
+    opt = AnalyzeOptions(rate=a.fps, vision=not a.no_vision, speech=not a.no_speech, language=a.language, whisper=a.whisper, audio_tracks=tracks, thorough=a.thorough, sampling=a.sampling)
     result = run_analysis(info, ws, _policy(a), opt, out.progress, suite=suite, asr=asr)
     found = {n: len(read_json(ws.path("signals", f"{n}.json"))["signals"]) for n in ("visual", "language")}
     text = "\n".join(f"{k}: {v['status']} {v.get('detail', '')}" for k, v in result["coverage"].items())
@@ -315,8 +316,12 @@ def render(a, out: Out) -> int:
         raise UsageError(f"{target} already exists", hint="Choose another name with -o, or add --overwrite")
     result, done = render_edl(info, ws, policy, edl, target, _render_options(a), out.progress)
     record = {"output": str(result.output), "sidecars": [str(p) for p in result.sidecars], "video": result.video_mode, "audio": result.audio_mode, "notes": result.notes}
+    record["output_fingerprint"] = fingerprint(result.output)
     write_json(ws.path("render.json"), {**record, "edl": str(_edl_path(a, ws))})
-    record_render(ws, edl, done, record)
+    if getattr(a, "_trial", None) is not None:
+        a._trial.append((edl, done, record))
+    else:
+        record_render(ws, edl, done, record)
     text = [f"{result.output}  (video {result.video_mode}, audio {', '.join(sorted(set(result.audio_mode.values()))) or 'none'})"]
     text += [f"  subtitles: {p}" for p in result.sidecars] + [f"  note: {n}" for n in result.notes]
     if data["needs_review"]:
@@ -326,14 +331,19 @@ def render(a, out: Out) -> int:
 
 def _verification_edl(a, ws, target):
     """Prefer the immutable list for this render. An explicit --edl always wins."""
-    if not getattr(a, "edl", None):
+    if not getattr(a, "edl", None) and getattr(a, "_trial", None) is None:
         for row in sorted(renders(ws.dir), key=lambda r: int(r["id"][1:]), reverse=True):
             if Path(row["output"]).resolve() == Path(target).resolve():
                 name = f"r{int(row['id'][1:]):03d}.edl.json"
                 path = ws.dir / "renders" / name
                 if not path.is_file():
                     raise UsageError("The render snapshot is missing", hint="Specify the matching --edl file")
-                return edlmod.load_edl(path)
+                if row.get("output_fingerprint") and (not Path(target).is_file() or fingerprint(target) != row["output_fingerprint"]):
+                    raise UsageError("Output changed since rendering", hint="Check the file and supply its matching --edl")
+                edl = edlmod.load_edl(path)
+                if row.get("edl_hash") and stable_hash(edl, 64) != row["edl_hash"]:
+                    raise UsageError("Render snapshot changed", hint="Supply the matching --edl")
+                return edl
     return _load(a, ws)
 
 
@@ -347,10 +357,10 @@ def verify(a, out: Out) -> int:
     if not target:
         raise UsageError("Which file should be checked?", hint="purecut verify VIDEO -o EDITED")
     edl = _verification_edl(a, ws, target)
-    if record and Path(record["output"]).resolve() != Path(target).resolve():
+    if record and (a.edl or Path(record["output"]).resolve() != Path(target).resolve()):
         record = {}
     suite, asr = _detectors(a)
-    result = check(info, ws, policy, edl, target, suite=suite, asr=asr, rate=a.fps, full_decode=not a.quick, fresh=a.fresh, audit_samples=a.audit_samples, progress=out.progress)
+    result = check(info, ws, policy, edl, target, suite=suite, asr=asr, rate=a.fps, full_decode=not a.quick, fresh=a.fresh, audit_samples=a.audit_samples, audit_tiles=a.audit_tiles, progress=out.progress)
     path = ws.path("report.md")
     path.write_text(report.markdown(edl, policy, result, record or None), encoding="utf-8")
     rows = [(c["status"], c["check"], c["detail"]) for c in result["checks"]]
@@ -390,6 +400,7 @@ def _repair_reason(report: dict, history: list[dict]) -> str | None:
 
 def edit(a, out: Out) -> int:
     """analyze + plan + render + verify, with at most three correction passes."""
+    from .core.repair import checkpoint, improves
     from .pipeline import default_output, write_story
 
     a.output = a.output or str(default_output(_open(a)[0]))
@@ -403,23 +414,38 @@ def edit(a, out: Out) -> int:
     analyze(a, silent)
     _, ws = _open(a)
     history = []
-    for _ in range(4):
-        code = plan(a, silent)
-        if write_story(ws, _policy(a), _load(a, ws), out.progress)["cards"]:
+    best = None
+    for attempt in range(4):
+        a._trial = [] if attempt else None
+        with checkpoint(ws, best) as keep:
             code = plan(a, silent)
-        if code == REVIEW and not a.yes:
-            edl = _load(a, ws)
-            return out.done({"stage": "review", "open": edlmod.unresolved(edl), "edl": str(_edl_path(a, ws))},
-                            "Stopped before rendering: decisions need review (see above). Use `purecut review`, or --yes to render with every uncertain "
-                            "finding that has a safe edit applied.", REVIEW)  # fmt: skip
-        render(a, silent)
-        a.overwrite = True
-        code = verify(a, silent)
-        result = read_json(ws.path("verify.json"))
-        reason = _repair_reason(result, history)
-        if reason:
-            break
-    result["repair"] = {"passes": history, "stop": reason}
+            if write_story(ws, _policy(a), _load(a, ws), out.progress)["cards"]:
+                code = plan(a, silent)
+            if code == REVIEW and not a.yes:
+                if best:
+                    reason = "needs_review"
+                    break
+                edl = _load(a, ws)
+                return out.done({"stage": "review", "open": edlmod.unresolved(edl), "edl": str(_edl_path(a, ws))},
+                                "Stopped before rendering: decisions need review (see above). Use `purecut review`, or --yes to render with every uncertain "
+                                "finding that has a safe edit applied.", REVIEW)  # fmt: skip
+            render(a, silent)
+            a.overwrite = True
+            code = verify(a, silent)
+            result = read_json(ws.path("verify.json"))
+            reason = _repair_reason(result, history)
+            history[-1]["output_fingerprint"] = result["output_fingerprint"]
+            if best and not improves(best, result):
+                reason = "reverted_no_improvement"
+                break
+            if attempt:
+                record_render(ws, *a._trial[0])
+            keep()
+            best, best_code, selected = result, code, attempt
+            if reason:
+                break
+    result, code = best, best_code
+    result["repair"] = {"passes": history, "stop": reason, "selected_pass": selected}
     write_json(ws.path("verify.json"), result)
     text = f"{a.output}\n{len(history) - 1} correction pass(es), stopped: {reason}\n{_verdict(result)}\nReport: {ws.path('report.md')}"
     return out.done({"output": a.output, "verify": result, "report": str(ws.path("report.md"))}, text, code)
@@ -563,6 +589,8 @@ def parser(as_json: bool = False) -> argparse.ArgumentParser:
         detectors(c)
         c.add_argument("--language", help="spoken language, e.g. en or ar (default: detect)")
         c.add_argument("--audio-tracks", help="auto, all, or numbers like 0,2. Tracks that are not checked are left out of the output")
+        c.add_argument("--sampling", choices=("off", "adaptive", "stagger"), default="off",
+                       help="experimental additional visual samples between regular observations")
         c.add_argument("--thorough", action="store_true", help="also score every person separately (slower)")
 
     def rendering(c) -> None:
@@ -620,6 +648,8 @@ def parser(as_json: bool = False) -> argparse.ArgumentParser:
     analysis(c), rendering(c), censor(c)
     c.add_argument("--yes", action="store_true", help="do not stop for review; open questions are listed in the report")
     for command in (verify_parser, c):
+        command.add_argument("--audit-tiles", type=_audit_budget, default=0, metavar="N",
+                             help="inspect four overlapping crops on each of N independently chosen output frames (1-1000)")
         command.add_argument("--audit-samples", type=_audit_budget, default=0, metavar="N",
                              help="check N additional output frames with nsfw-levels, independent of first-pass scores (1-1000)")
     c.set_defaults(quick=False)

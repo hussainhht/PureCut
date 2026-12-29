@@ -17,7 +17,7 @@ from .. import __version__
 from .models import home
 from .resolve import RenderPlan
 from .timeline import CardItem, Timeline
-from .workspace import Workspace, read_json, write_json
+from .workspace import Workspace, read_json, stable_hash, write_json
 
 SKIP = {"node_modules", ".git", ".venv", "venv", "chunks", "cache", "scan", "audio", "__pycache__", "verify"}
 
@@ -50,6 +50,8 @@ def record_render(ws: Workspace, edl: dict, plan: RenderPlan, render: dict, *, v
         "purecut": version,
         "policy": edl["policy"],
         "output": render["output"],
+        "output_fingerprint": render.get("output_fingerprint"),
+        "edl_hash": stable_hash(edl, 64),
         "sidecars": render.get("sidecars", []),
         "duration": round(plan.timeline.duration, 5),
         "source_duration": round(plan.timeline.source_end or plan.timeline.duration, 5),

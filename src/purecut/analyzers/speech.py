@@ -123,13 +123,16 @@ def default_transcriber(size: str | None = None) -> Transcriber | None:
     return Ears(whisper, second) if whisper and second else whisper or second
 
 
-def extract_pcm(info: MediaInfo, stream: AudioStream, ws: Workspace) -> np.ndarray:
+def extract_pcm(info: MediaInfo, stream: AudioStream, ws: Workspace, *, center: bool = False) -> np.ndarray:
     """The track as 16 kHz mono on the film's clock, memory-mapped from disk."""
-    path = ws.path("audio", f"speech-{stream.ordinal}.pcm")
+    kind = "center" if center else "speech"
+    path = ws.path("audio", f"{kind}-{stream.ordinal}.pcm")
     if not path.is_file():
         tmp = path.with_name(f"{uuid.uuid4().hex[:8]}-{path.name}")
         # Film dialogue sits in the centre channel; music and effects are mostly elsewhere.
         mix = "pan=mono|c0=0.8*FC+0.1*FL+0.1*FR," if stream.channels >= 5 else ""
+        if center:
+            mix = "pan=mono|c0=FC,"
         run(ffmpeg_base() + ["-i", info.path, "-map", f"0:{stream.index}", "-vn", "-sn", "-dn",
                              "-af", f"{AUDIO_CLOCK},{mix}aresample={SR}", "-ac", "1",
                              "-f", "s16le", str(tmp)])  # fmt: skip
