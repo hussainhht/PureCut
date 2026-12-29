@@ -77,6 +77,13 @@ flowchart TD
      better, the finding is taken back and kept as a weak one. A blow is never taken back this way.
    - *Nudity* is proposed by the fast model and settled by the slow one. Both fast models together can overrule a no, but only to hide,
      never to cut.
+   - *See-through clothes* are nudity too, but the nudity models see a dressed person. So where a whole picture hints at a thin dress,
+     everybody in it is asked about alone. Once such a dress is clear, its whole scene is searched, up to a minute away and at least three
+     shots to each side: there the same person is recognised by their looks, also where they are turned away or far off and the dress alone
+     would score below the limit. That limit does not change anywhere else. Everybody is followed on their own, by place and looks, from the
+     first to the last picture they are in. The finding is always uncertain: the person is hidden from head to foot and flagged, the rest
+     of the picture stays, and nothing is cut.
+   - *What a blow leaves behind* stays hidden after the blow itself, until the picture turns harmless, for 1.5 seconds at most.
    - *Men without a shirt* are not nudity. The nudity models do not know that, so the people of the whole scene are compared one by one
      with "a shirtless man" and "a naked woman". One clearly naked person in a spot keeps its verdict. In a crowd, where nobody is
      large enough for that, "naked" may lead by less if it fits exceptionally well; the place is then hidden, never cut.

@@ -18,7 +18,7 @@ from ..adapters.ffmpeg.frames import fit, stream
 from ..core.media import MediaInfo
 from .masks import hull
 
-TRACK_VERSION = 3
+TRACK_VERSION = 4
 WIDTH = 480
 PIECE = 20.0  # seconds of frames held in memory at once
 FULL = (0.0, 0.0, 1.0, 1.0)
@@ -289,7 +289,8 @@ def track_region(info: MediaInfo, region: dict, start: float, end: float, shots:
 
 
 def _track_shot(info, seeds, a: float, b: float, rate: float, size) -> tuple[list[Box], list[bool]]:
-    total = max(1, math.ceil((b - a) * rate - 1e-6))
+    # Times are rounded to 0.1 ms. A picture that would be shown for no longer than that is the first one of the next shot.
+    total = max(1, math.ceil((b - a) * rate - 0.05))
     at = {min(total - 1, max(0, round((t - a) * rate))): box for t, box in seeds}
     order = sorted(at)
     boxes: list[Box | None] = [None] * total

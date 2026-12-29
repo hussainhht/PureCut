@@ -123,6 +123,24 @@ def test_dismissed_skin_keeps_the_location_for_review_only():
     assert signal["evidence"]["review_regions"] == [{"keyframes": [{"t": 1.1, "box": [0.2, 0.4, 0.3, 0.5]}]}]
 
 
+def test_a_part_of_a_naked_person_stands_for_the_whole_person():
+    from purecut.analyzers.evidence import rule
+    from purecut.analyzers.visual import _signals
+
+    whole, upper, other = [0.4, 0.05, 0.3, 0.95], [0.42, 0.06, 0.25, 0.5], [0.0, 0.1, 0.2, 0.8]
+
+    def row(t, bare, people=(), **kw):
+        return {"t": t, "dt": 0.2, "nsfw": 0.9, "bare": [[*bare, 0.9]], "people": list(people), **kw}
+
+    def smallest(rows):
+        return min(k["box"][3] for s in _signals(rule("nudity"), 0.0, 1.0, rows, [(0.0, 1.0), (1.0, 2.0)]) for r in s["regions"] for k in r["keyframes"])
+
+    assert smallest([row(0.0, whole, [whole, other]), row(0.2, upper), row(0.4, upper, [other])]) >= 0.95
+    assert smallest([row(0.0, upper, [other]), row(0.2, upper)]) == 0.5  # nobody was seen around it
+    assert smallest([row(0.8, upper), row(1.0, whole, [whole])]) == 0.5  # the next shot says nothing about this one
+    assert smallest([row(0.0, whole, [whole]), row(0.2, upper, exposed=0.8)]) == 0.5  # an exact place stays exact
+
+
 def test_link_bridges_a_blink_and_separates_people():
     rows = [{"t": k / 6, "boxes": [[0.1, 0.1, 0.2, 0.5]] * (k != 3) + [[0.7, 0.1, 0.2, 0.5]]} for k in range(8)]
     tracks = link(rows)
@@ -272,6 +290,29 @@ class RedLamp:
         return [3.0 if f[0, 0, 0] else -2.0 for f in pictures]
 
 
+def test_what_a_killing_blow_leaves_behind_stays_hidden_until_the_picture_is_harmless():
+    """Seen in a real film: the blur ended with the blow, half a second before what it had done was out of the picture."""
+    from purecut.analyzers import visual
+
+    blow = {**SEEN, "gore": 0.03, "combat": 0.9, "c_behead": 0.6, "c_armed": 0.3}
+    left = {**SEEN, "gore": 0.1, "combat": 0.6, "c_behead": -1.7, "c_armed": -1.8, "c_fight": -1.8}
+    calm = {**SEEN, "gore": 0.05, "c_neutral": -0.5}
+    shots, rule = [[0.0, 3.0], [3.0, 6.0]], next(r for r in RULES if r.label == "gore")
+
+    def hidden(*parts):  # (from, to, what is seen)
+        rows = [{"t": round(t, 2), "dt": 0.2, **next(what for a, b, what in parts if a <= t < b)} for t in np.arange(0.0, 6.0, 0.2)]
+        visual._aftermath(rows, shots)
+        return [(a, b) for a, b, _ in ranges(rows, rule, shots, 0.2)]
+
+    ((a, b),) = hidden((0, 0.8, blow), (0.8, 1.7, left), (1.7, 6, calm))
+    assert a == 0.0 and 1.6 <= b <= 1.81
+    ((_, b),) = hidden((0, 0.8, blow), (0.8, 6, left))
+    assert 1.9 <= b <= 2.4  # not for ever, and never into the next shot
+    ((_, b),) = hidden((0, 0.8, blow), (0.8, 6, calm))
+    assert b <= 0.81  # nothing left to see: nothing more is hidden
+    assert hidden((0, 6, left)) == []  # a fight without a blow stays
+
+
 def test_what_only_looks_like_a_wound_is_taken_back_but_never_a_wound_or_a_blow(monkeypatch, tmp_path):
     from types import SimpleNamespace
 
@@ -327,3 +368,183 @@ def test_a_pause_in_the_nudity_of_one_shot_is_hidden_too():
     signals = sorted(_signals(nudity, a, b, rows, shots), key=lambda s: s["start"])
     assert ["regions" in s for s in signals] == [True, False, True]
     assert all(y["start"] <= x["end"] + 0.01 for x, y in zip(signals, signals[1:]))
+
+
+class Clothes:
+    """Stands in for SigLIP 2: the disc is a person in a see-through dress, and the whole picture hints at one."""
+
+    id, version, fits = "clothes", 1, {"sheer": 1.0, "opaque": -2.0, "woman": 3.0}
+
+    def labels(self, rows):
+        return [{} for _ in rows]
+
+    def scores(self, frames):
+        return [{"sig": "disc" if pink(f).sum() > 40 else "none"} for f in frames]
+
+    def worn(self, rows):
+        return [self.fits if r["sig"] == "disc" else {"sheer": -9.0, "opaque": 1.0, "woman": 0.0} for r in rows]
+
+    def prints(self, rows):
+        return np.array([[1.0, r["sig"] == "disc", r["sig"] != "disc"] for r in rows], np.float32)
+
+
+def test_only_the_person_in_see_through_clothes_is_hidden(clip):
+    """Seen in a real film: every nudity model saw a dressed person, so nobody was asked about the dress."""
+    path, spec = clip
+    info, sc, doc = analyse(path, Suite(concepts=Clothes(), people=find_disc))
+    assert doc["signals"] and {s["label"] for s in doc["signals"]} == {"nudity"}
+    assert min(s["start"] for s in doc["signals"]) <= 1.1 and max(s["end"] for s in doc["signals"]) >= 6.9
+    edl = build_edl(info, load_policy(), [doc], Context(shots=sc["shots"], coverage={"speech": {"status": "done"}}), lambda r, s, e: track_region(info, r, s, e, sc["shots"]))
+    for d in edl["decisions"]:  # hidden and asked about, never cut and never the whole picture
+        assert d["status"] == "provisional" and d["requires_review"] and [a["type"] for a in d["actions"]] == ["blur_region"]
+        assert all(k["box"][2] * k["box"][3] < 0.3 for a in d["actions"] for r in a["regions"] for k in r["keyframes"])
+
+
+class Wardrobe:
+    """Stands in for SigLIP 2: everybody in the generated pictures is a block of one colour, and this is what they wear and look like."""
+
+    id, version = "wardrobe", 1
+    PEOPLE = {  # colour: (how see-through clothes fit, how ordinary ones fit, woman rather than man, look)
+        250: ((1.5, -2.0, 4.0), (0, 1, 0, 0, 0, 0)),  # the woman in the see-through dress, seen clearly
+        220: ((-2.2, -5.1, 4.0), (0, 1, 0.4, 0, 0, 0)),  # the same one, turned away: below the limit, and still the same dress
+        190: ((-6.5, 1.0, 4.0), (0, 0.4, 0, 1, 0, 0)),  # the same one in a coat
+        160: ((-2.0, -2.2, 4.0), (0, 0, 0, 0, 1, 0)),  # another woman in a white dress
+        130: ((-5.0, 0.5, -4.0), (0, 0, 0, 0, 0, 1)),  # a man
+        0: ((-9.0, 0.0, 0.0), (0, 0, 0, 0, 0, 0)),
+    }
+
+    def scores(self, frames):
+        return [{"sig": int(max(self.PEOPLE, key=lambda c: (f == c).sum() * (c > 0)))} for f in frames]
+
+    def worn(self, rows):
+        return [dict(zip(("sheer", "opaque", "woman"), self.PEOPLE[r["sig"]][0])) for r in rows]
+
+    def prints(self, rows):
+        return np.array([[1.0, *self.PEOPLE[r["sig"]][1][1:]] for r in rows], np.float32)
+
+
+def _dressed_film(monkeypatch, tmp_path, cast, seconds=2.0):
+    """The findings in a film with one entry of `cast` per shot: {colour: (left edge, from, to)}, times within the shot."""
+    from types import SimpleNamespace
+
+    from purecut.analyzers import visual
+
+    shots = [[k * seconds, (k + 1) * seconds] for k in range(len(cast))]
+
+    def picture(info, t, width):
+        f, k = np.zeros((90, 160, 3), np.uint8), min(int(t / seconds), len(cast) - 1)
+        for colour, (x, since, until) in cast[k].items():
+            if since <= t - shots[k][0] < until:
+                x = x if isinstance(x, int) else int(x(t - shots[k][0]))
+                f[20:88, x : x + 24] = colour
+        return f
+
+    def people(f):
+        out = []
+        for colour in (c for c in Wardrobe.PEOPLE if c):
+            ys, xs = np.nonzero(f[..., 0] == colour)
+            if len(xs) > 60:
+                h, w = f.shape[:2]
+                out.append((0.9, (xs.min() / w, ys.min() / h, (xs.max() + 1 - xs.min()) / w, (ys.max() + 1 - ys.min()) / h)))
+        return out
+
+    monkeypatch.setattr(visual, "grab", picture)
+    model = Wardrobe()
+    samples = [{"t": a + 0.5, **model.scores([picture(None, a + 0.5, 0)])[0]} for a, _ in shots]
+    # Only the clear dress is noticed in the picture as a whole, as in the real film.
+    monkeypatch.setattr(visual.evidence, "SHEER_LOOK", 0.0)
+    ws = SimpleNamespace(cached=lambda name, params, work: work())
+    return shots, visual._sheer(None, ws, Suite(concepts=model, people=people), {"shots": shots, "samples": samples}, lambda *a: None)
+
+
+def test_a_see_through_dress_is_hidden_in_the_shots_around_it_where_it_scores_lower(monkeypatch, tmp_path):
+    """Seen in a real film: the next shot of the same dress counted as another scene, and scored below the limit for the whole film."""
+    always = (0.0, 9.0)
+    cast = [{250: (20, *always)}, {130: (110, *always)}, {220: (60, *always), 130: (110, *always)}, {190: (60, *always)}, {160: (60, *always)}]
+    shots, found = _dressed_film(monkeypatch, tmp_path, cast)
+    assert [(s["start"], s["end"]) for s in sorted(found, key=lambda s: s["start"])] == [tuple(shots[0]), tuple(shots[2])]  # whole shots, no frame missing
+    turned = max(found, key=lambda s: s["start"])
+    for key in turned["regions"][0]["keyframes"]:  # head to foot, and not the man next to her
+        x, y, w, h = key["box"]
+        assert x == pytest.approx(60 / 160, abs=0.02) and x + w < 100 / 160 and y <= 0.24 and y + h >= 0.96
+    assert all(s["label"] == "nudity" and s["score"] < 0.6 and not s["evidence"]["certain"] for s in found)  # asked about, never cut
+
+
+def test_the_same_low_score_is_nothing_where_no_dress_was_seen_for_sure(monkeypatch, tmp_path):
+    always = (0.0, 9.0)
+    assert _dressed_film(monkeypatch, tmp_path, [{220: (60, *always)}, {160: (60, *always)}, {220: (20, *always)}])[1] == []
+    empty = {130: (110, *always)}  # and not in a shot far away from the one with the dress
+    shots, found = _dressed_film(monkeypatch, tmp_path, [{250: (20, *always)}, *[empty] * 5, {220: (60, *always)}])
+    assert [s["start"] for s in found] == [0.0]
+
+
+def test_somebody_who_walks_in_or_out_is_hidden_for_as_long_as_they_are_there(monkeypatch, tmp_path):
+    shots, found = _dressed_film(monkeypatch, tmp_path, [{250: (20, 0.0, 9.0)}, {220: (60, 1.5, 2.7)}], seconds=4.0)
+    late = next(s for s in found if s["start"] >= 4.0)
+    assert 5.0 <= late["start"] <= 5.5 and 6.7 <= late["end"] <= 7.1
+
+
+def test_people_who_pass_each_other_are_not_mixed_up():
+    """Seen in a real film: people crossed, and from then on the man was hidden and the woman in the dress was not."""
+    from purecut.analyzers.visual import _tracks, _Worn
+
+    her, him = np.array([1.0, 0.0]), np.array([0.0, 1.0])
+    person = lambda x, look: _Worn((x, 0.2, 0.15, 0.7), [{}], np.zeros((1, 2)), look=look)  # noqa: E731
+    looks = {0.0: [person(0.40, her), person(0.50, him)], 0.4: [person(0.43, him), person(0.47, her)], 0.8: [person(0.38, him), person(0.52, her)]}
+    tracks = _tracks(looks, 1.0)
+    assert len(tracks) == 2 and all(len({tuple(p.look) for _, p in track}) == 1 for track in tracks)
+
+
+def test_a_person_found_in_part_is_hidden_from_head_to_foot():
+    from purecut.analyzers.visual import _full_figure
+
+    whole, part = (0.4, 0.2, 0.15, 0.75), (0.41, 0.45, 0.15, 0.5)
+    track = _full_figure([(0.0, whole), (0.4, part), (0.8, whole)])
+    assert track[1][1] == pytest.approx((0.41, 0.2, 0.15, 0.75)) and track[0][1] == whole
+    side = _full_figure([(0.0, whole), (0.4, (0.5, 0.2, 0.05, 0.75)), (0.8, whole)])[1][1]
+    assert side[0] == pytest.approx(0.4) and side[2] == pytest.approx(0.15)
+    away = [(0.4 * k, (0.4, 0.2 + 0.01 * k, 0.1, 0.6 - 0.02 * k)) for k in range(8)]  # somebody who walks away gets smaller, that is no part
+    assert _full_figure(away) == away
+
+
+def test_one_lucky_picture_of_somebody_else_covers_nobody():
+    from purecut.analyzers import evidence
+
+    clear, plain = {"sheer": 0.5, "opaque": -2.0, "woman": 2.0}, {"sheer": -7.0, "opaque": -1.0, "woman": -2.0}
+    assert evidence.dressed([(clear, 0.4), (plain, 0.4), (plain, 0.4)])
+    assert not evidence.dressed([(clear, 0.4), *[(plain, 0.4)] * 15])
+    assert not evidence.dressed([(clear, 0.4)], pictures=16)  # found once, then only followed
+    known = {"sheer": -1.8, "opaque": -1.3, "woman": 4.5}  # the woman of the other shots, close up
+    assert evidence.dressed([(known, 0.76), (known, 0.74), (known, 0.6)]) and not evidence.dressed([(known, 0.6)] * 3)
+    assert not evidence.dressed([({**known, "sheer": -7.0}, 0.76)] * 3)  # the dress is not in the picture
+
+
+def test_ordinary_clothes_are_no_nudity():
+    from purecut.analyzers import evidence
+
+    assert evidence.sheer({"sheer": 1.0, "opaque": -2.0, "woman": 3.0})
+    assert not evidence.sheer({"sheer": -1.0, "opaque": -2.0, "woman": 3.0})  # a thin white dress fits both
+    assert not evidence.sheer({"sheer": -3.5, "opaque": -8.0, "woman": 3.0})  # nothing fits
+    assert not evidence.sheer({"sheer": 1.0, "opaque": -2.0, "woman": -2.0})  # a man without a shirt
+
+
+def test_somebody_found_in_two_halves_is_hidden_whole():
+    from purecut.analyzers.visual import _standing
+
+    lower, whole = (0.4, 0.43, 0.15, 0.57), (0.4, 0.3, 0.15, 0.7)
+    picture = np.zeros((540, 960, 3), np.uint8)
+
+    def within(f):  # finds the whole person in a narrow strip, and a wider one beside them
+        n = f.shape[1] / 960
+        left = 0.4 - 0.8 * 0.15
+        return [(0.9, (0.0, 0.1, 0.2, 0.9)), (0.3, ((whole[0] - left) / n, whole[1], whole[2] / n, whole[3]))]
+
+    assert _standing(Suite(people=lambda f: [], outline=within), picture, lower) == pytest.approx(whole, abs=0.01)
+    assert _standing(Suite(people=lambda f: []), picture, lower) == lower
+
+
+def test_the_shipped_descriptions_of_clothes_belong_to_their_embeddings():
+    from purecut.analyzers import concepts
+
+    kinds, text = concepts.clothes()
+    assert set(kinds) == {"sheer", "opaque"} and text.shape[0] == len(kinds)

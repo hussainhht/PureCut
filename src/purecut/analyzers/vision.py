@@ -10,7 +10,7 @@ import base64
 import hashlib
 import json
 from dataclasses import dataclass
-from functools import lru_cache
+from functools import lru_cache, partial
 from pathlib import Path
 from typing import Callable, Protocol, Sequence
 
@@ -262,6 +262,7 @@ class Suite:
     nsfw: FrameModel | None = None
     clip: FrameModel | None = None
     people: Callable[[Frame], list[tuple[float, Box]]] | None = None
+    outline: Callable[[Frame], list[tuple[float, Box]]] | None = None  # the same where somebody is known to be: how far do they reach?
     exposed: Callable[[Frame], list[tuple[float, Box]]] | None = None
     concepts: FrameModel | None = None  # a second, independent opinion on every sampled picture
     levels: FrameModel | None = None  # slow and careful: only for pictures that already look suspicious
@@ -287,6 +288,7 @@ def default_suite(thorough: bool = False) -> Suite:
         nsfw=NsfwModel() if usable(ids[0]) else None,
         clip=ClipModel() if usable(ids[1]) else None,
         people=find_people if usable(ids[2]) else None,
+        outline=partial(find_people, threshold=0.2) if usable(ids[2]) else None,
         exposed=find_exposed if usable("nudenet-320n") else None,
         concepts=ConceptModel() if usable(ids[3]) else None,
         levels=LevelModel() if usable(ids[4]) else None,

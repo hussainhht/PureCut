@@ -95,3 +95,11 @@ def test_frame_stream_times(media):
     info = probe(path)
     got = [demo.read_barcode(f) for f in stream(info, size=(640, 360), start=2.0, duration=1.0, fps=4, gray=True)]
     assert len(got) == 4 and all(abs(n - (48 + 6 * k)) <= 3 for k, n in enumerate(got))
+
+
+def test_a_cut_time_rounded_up_does_not_lose_the_target_in_the_next_shot(clip):
+    """Seen in a real film: the track read the first picture of the next shot as well, and the last ones before the cut were hidden whole."""
+    path, spec = clip
+    seed = {"keyframes": [{"t": t, "box": list(demo.target_box(spec, t))} for t in (3.2, 3.6)], "shape": "ellipse"}
+    region = track_region(probe(path), {**seed, "start": 3.0, "end": 4.0001}, 3.0, 4.0001, [(0.0, 4.0001), (4.0001, 8.0)])
+    assert "lost" not in region and max(k["box"][2] * k["box"][3] for k in region["keyframes"]) < 0.2

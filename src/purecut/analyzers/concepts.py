@@ -22,6 +22,7 @@ from .vision import packed
 
 FILE = Path(__file__).with_name("data") / "concepts.npz"
 ALIKE_FILE = Path(__file__).with_name("data") / "lookalikes.npz"
+CLOTHES_FILE = Path(__file__).with_name("data") / "clothes.npz"
 SCALE, BIAS = 112.6689, -16.7717  # learned by the model, read from google/siglip2-base-patch16-224
 
 CONCEPTS: dict[str, tuple[str, ...]] = {
@@ -79,6 +80,18 @@ LOOKALIKES: dict[str, tuple[str, ...]] = {
         "a man with wet hair", "a man with a beard", "a dirty face", "an old man's face", "rust on metal", "fur", "firelight on a face",
     ),
 }  # fmt: skip
+# What a person wears. Asked about every person on their own: in the whole picture nobody notices the cloth of one dress.
+CLOTHES: dict[str, tuple[str, ...]] = {
+    "sheer": (
+        "a woman in a see-through dress", "a woman wearing a sheer dress", "a woman in a transparent gown", "a woman in a sheer nightgown",
+        "a thin translucent dress that shows the body", "a woman in a wet clinging dress", "breasts visible through a thin dress",
+    ),
+    "opaque": (
+        "a woman in a dress", "a woman in a thick dress", "a woman in an opaque gown", "a woman in a fur coat", "a woman in a cloak",
+        "a woman in a long sleeved dress", "a woman in a white dress", "a woman in a silk dress", "a man in a tunic", "a man in armor",
+        "a man in a robe", "a man in a coat", "a shirtless man", "a face", "a child",
+    ),
+}  # fmt: skip
 TEMPLATES = ("{}", "this is a photo of {}.", "a scene from a movie showing {}.")
 
 
@@ -105,9 +118,17 @@ def lookalikes() -> np.ndarray:
     return _stored(ALIKE_FILE, LOOKALIKES)[1]
 
 
+@lru_cache(maxsize=1)
+def clothes() -> tuple[list[str], np.ndarray]:
+    return _stored(CLOTHES_FILE, CLOTHES)
+
+
+def _pictures(rows: Sequence[dict]) -> np.ndarray:
+    return np.stack([np.frombuffer(base64.b64decode(r["sig"]), "<f2") for r in rows]).astype(np.float32)
+
+
 def _fit(rows: Sequence[dict], text: np.ndarray) -> np.ndarray:
-    v = np.stack([np.frombuffer(base64.b64decode(r["sig"]), "<f2") for r in rows]).astype(np.float32)
-    return SCALE * v @ text.T + BIAS
+    return SCALE * _pictures(rows) @ text.T + BIAS
 
 
 class ConceptModel:
@@ -129,6 +150,21 @@ class ConceptModel:
         fit = _fit(rows, text)
         where = {n: [k for k, m in enumerate(names) if m == n] for n in dict.fromkeys(names)}
         return [{f"c_{n}": round(float(row[i].max()), 3) for n, i in where.items()} for row in fit]
+
+    def worn(self, rows: Sequence[dict]) -> list[dict[str, float]]:
+        """How well see-through and ordinary clothes fit pictures that scores() has seen, and how much more a woman fits than a man."""
+        if not rows:
+            return []
+        fit, who, (kinds, text), (names, described_) = {}, {}, clothes(), described()
+        for n in CLOTHES:
+            fit[n] = _fit(rows, text[[k for k, m in enumerate(kinds) if m == n]]).max(axis=1)
+        for n in ("woman", "man"):
+            who[n] = _fit(rows, described_[[k for k, m in enumerate(names) if m == n]]).max(axis=1)
+        return [{"sheer": round(float(s), 3), "opaque": round(float(o), 3), "woman": round(float(w - m), 3)} for s, o, w, m in zip(*fit.values(), *who.values())]
+
+    def prints(self, rows: Sequence[dict]) -> np.ndarray:
+        """Pictures that scores() has seen as vectors, one row each, to compare them with each other."""
+        return _pictures(rows) if rows else np.zeros((0, 1), np.float32)
 
     def alike(self, frames: Sequence[np.ndarray]) -> list[float]:
         """How much better the best harmless look-alike fits a picture than the best description of a wound. Above 0: it is rather that."""

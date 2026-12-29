@@ -18,7 +18,7 @@ from .analyzers.scan import Piece, cut_up, remembered, same_picture, scan, stepp
 from .analyzers.vision import Suite
 from .core import edl as edlmod
 from .core.lexicon import get_lexicon
-from .core.media import FrameTable, MediaInfo, fingerprint, probe
+from .core.media import EDGE, FrameTable, MediaInfo, fingerprint, probe
 from .core.policy import Policy
 from .core.proc import Progress, ffmpeg_base, no_progress, run
 from .core.resolve import RenderPlan, build_plan
@@ -210,7 +210,9 @@ class _Verifier:
             frames = set()
             for a, b in shown:
                 first, stop = self.src_frames.span(a, b)
-                frames.update(_pick(range(first, stop), 4))
+                # A time rounded just past a picture's edge does not reach into it: the mask painter leaves the same slack.
+                mine = [f for f in range(first, stop) if min(b, self.src_frames.time(f + 1)) - max(a, self.src_frames.time(f)) > EDGE]
+                frames.update(_pick(mine, 4))
             for f in sorted(frames):
                 now = self.src_frames.time(f)
                 pair = self.pictures(f)

@@ -27,6 +27,7 @@ def embed(model: str, phrases: list[str], templates: tuple[str, ...], output: st
 for file, key, groups, model, templates, output, lower in (
     (concepts.FILE, concepts.key(), concepts.CONCEPTS, "siglip2-b16-text", concepts.TEMPLATES, "pooler_output", True),
     (concepts.ALIKE_FILE, concepts.key(concepts.LOOKALIKES), concepts.LOOKALIKES, "siglip2-b16-text", concepts.TEMPLATES, "pooler_output", True),
+    (concepts.CLOTHES_FILE, concepts.key(concepts.CLOTHES), concepts.CLOTHES, "siglip2-b16-text", concepts.TEMPLATES, "pooler_output", True),
     (vision.PROMPT_FILE, vision.prompt_key(), vision.PROMPTS, "clip-vit-b32-text", vision.TEMPLATES, None, False),
 ):
     phrases = [p for ps in groups.values() for p in ps]

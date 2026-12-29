@@ -47,8 +47,16 @@ class Shot:
         return self.act * (0.5 + 0.5 * min(1.0, self.bare / 0.5))
 
 
-def sequences(shots: Sequence[Shot], scenes: Sequence[tuple[int, int]]) -> list[dict]:
-    """Signals for the policy: whole explicit sequences with the probability that they are one."""
+def sequences(shots: Sequence[Shot], scenes: Sequence[tuple[int, int]], hidden: Sequence[tuple[float, float]] = ()) -> list[dict]:
+    """Signals for the policy: whole explicit sequences with the probability that they are one.
+
+    hidden: where a naked or barely covered person was located, whom the rule for nudity hides.
+    """
+
+    def settled(k: int) -> bool:
+        """Too weak to be asked about on its own, and what there is to see is hidden already: a person who undresses is not an act."""
+        return shots[k].explicit < DOUBT and any(min(shots[k].end, b) - max(shots[k].start, a) > 0.01 for a, b in hidden)
+
     out = []
     for first, last in scenes:
         core = [k for k in range(first, last + 1) if shots[k].explicit >= CORE]
@@ -63,7 +71,7 @@ def sequences(shots: Sequence[Shot], scenes: Sequence[tuple[int, int]]) -> list[
                     out.append(whole)
                     continue
                 # Not sure enough to take the scene out. Then only the shots with the act are hidden, and the conversation around them stays.
-                doubtful = [k for k in part if shots[k].explicit >= EDGE]
+                doubtful = [k for k in part if shots[k].explicit >= EDGE and not settled(k)]
                 for i, k in enumerate(doubtful):
                     if i and doubtful[i - 1] == k - 1:
                         out[-1]["end"] = round(shots[k].end, 4)

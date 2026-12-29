@@ -38,6 +38,16 @@ VISUAL_VERSION = 6
 AT_ONCE = 6  # suspicious spots looked at side by side: one reads the film while others wait for a model
 TOGETHER = 64  # pictures of a spot in memory at a time
 WHO_VERSION = 1
+LOCATED = 0.35  # a nude person found with this score is hidden by the rule for nudity
+BODY = 0.6  # seconds in which a person does not change much: where they were seen whole counts for a picture that shows a part
+CLOTHES_VERSION = 1
+CLOTHES_STEP = 0.4  # seconds between two looks at somebody whose clothes may be see-through
+NEXT = 3  # shots before and after such a finding that are searched even if they count as another scene
+AROUND = 60.0  # seconds: how far from such a finding its scene is searched
+CLOTHES_FINE = 0.1  # the same where they move too fast for that
+AGAIN_THERE = 3.0  # seconds in which somebody who was hidden by others is still expected in the same place
+CLOTHES_REACH = 0.3  # seconds such a finding goes beyond the first and last look: less than what the tracker takes for a loss
+SHEER = 0.55  # the score of such a finding: enough to hide the person, never enough to be sure
 AGAIN = 3  # pictures per shot in which a wound is compared with its look-alikes
 CAREFUL = 4  # pictures per spot for the slow model, one more for every two seconds beyond the fourth
 
@@ -117,10 +127,13 @@ def visual_signals(
     write_json(ws.path("careful.json"), [r for looks in careful for r in looks])  # for the check of the finished film
     rows = _together(samples, shots, spots, looked, careful)
     harmless = _alike(info, ws, suite, rows, shots)
+    _aftermath(rows, shots)
     signals = [s for rule in RULES for a, b, _ in ranges(rows, rule, shots, step) for s in _signals(rule, a, b, rows, shots)]
     signals += _dismissed(spots, looked, careful) + harmless
+    signals += _sheer(info, ws, suite, scan, progress)
     judged = _judged(rows, shots)
-    signals += sequences(judged, groups)
+    located = [(s["start"], s["end"]) for s in signals if s["label"] == "nudity" and s.get("regions") and s["score"] >= LOCATED]
+    signals += sequences(judged, groups, located)
     signals += conflicts(judged, groups, signals)
     return {"version": "1.0", "source": {"provider": "local-vision", "models": suite.names}, "signals": signals}
 
@@ -308,6 +321,256 @@ def _alike(info, ws: Workspace, suite: Suite, rows: list[dict], shots: list) -> 
     return out
 
 
+def _aftermath(rows: list[dict], shots: list) -> None:
+    """Note in the pictures right after a killing blow that they still show what it left."""
+    mine: dict[int, list[dict]] = {}
+    for k, r in zip(scenes.shot_of(shots, [r["t"] for r in rows]), rows):
+        mine.setdefault(int(k), []).append(r)
+    for some in mine.values():
+        for k in evidence.aftermath(some):
+            some[k]["aftermath"] = True
+
+
+@dataclass
+class _Worn:
+    """One person in one picture, and what they wear."""
+
+    box: Box
+    worn: list[dict]  # the part of them that was found, and the whole person
+    prints: np.ndarray  # the same two, as vectors
+    like: float = -1.0  # likeness to a clear finding in another shot
+    look: np.ndarray | None = None  # what sets this person apart from everybody else, once enough people are known
+
+    @property
+    def clear(self) -> bool:
+        return any(evidence.sheer(w) for w in self.worn)
+
+    @property
+    def best(self) -> dict:
+        return max(self.worn, key=lambda w: (evidence.sheer(w), evidence.sheer_near(w), w["sheer"]))
+
+
+def _sheer(info, ws: Workspace, suite: Suite, scan: dict, progress: Progress) -> list[dict]:
+    """People in see-through clothes. The nudity models see a dressed person, so everybody in a shot that hints at it is asked about alone.
+
+    One picture per hinted shot decides whether there is such a dress at all. If so, the whole scene is searched for the person
+    who wears it: turned away or far off they score far lower, but nobody changes clothes between two shots.
+    The finding is always uncertain: hidden, flagged and never cut.
+    """
+    if not hasattr(suite.concepts, "worn") or not suite.people:
+        return []
+    shots, hints = scan["shots"], {}
+    known = [s for s in scan["samples"] if "sig" in s and not s.get("flat")]
+    for k, s, worn in zip(scenes.shot_of(shots, [s["t"] for s in known]), known, suite.concepts.worn(known)):
+        if worn["sheer"] >= evidence.SHEER_LOOK:
+            hints[int(k)] = max(hints.get(int(k), (-99.0, 0.0)), (worn["sheer"], s["t"]))
+
+    def look(t: float) -> list[_Worn]:
+        def ask() -> dict:
+            f = grab(info, t, 960)
+            boxes = [b for _, b in find_small(suite.people, f) if b[2] * b[3] >= 0.012][:6] if f is not None else []
+            whole = [_standing(suite, f, b) for b in boxes]
+            both = list(dict.fromkeys([*boxes, *whole]))  # the cloth is clearer in a part, and others can stand in the box of the whole person
+            seen = dict(zip(both, suite.concepts.scores([crop(f, b) for b in both]) if both else []))
+            return {"boxes": [list(map(float, b)) for b in whole], "seen": [seen[b] for b in [*boxes, *whole]]}
+
+        got = ws.cached("clothes", [CLOTHES_VERSION, suite.concepts.id, suite.concepts.version, suite.names, round(t, 4)], ask)
+        n, worn, prints = len(got["boxes"]), suite.concepts.worn(got["seen"]), suite.concepts.prints(got["seen"])
+        people = [_Worn(tuple(b), [worn[i], worn[n + i]], prints[[i, n + i]]) for i, b in enumerate(got["boxes"])]
+        out: list[_Worn] = []
+        for p in sorted(people, key=lambda p: (not p.clear, -p.best["sheer"])):  # found twice: the clearer one stands for both
+            if all(iou(p.box, o.box) < 0.6 for o in out):
+                out.append(p)
+        return out
+
+    def moments(k: int) -> list[float]:
+        """The pictures of a shot that are looked at, the first and the last one included."""
+        a, b = shots[k]
+        edge = min(0.1, (b - a) / 4)
+        times = [round(float(t), 4) for t in np.arange(a + edge, b - 0.05, CLOTHES_STEP)]
+        return times + [round(b - edge, 4)] * (b - edge - times[-1] > 0.1)
+
+    with ThreadPoolExecutor(min(AT_ONCE, workers())) as pool:
+        found = []
+        for n, ((k, (_, t)), people) in enumerate(zip(hints.items(), pool.map(look, [t for _, t in hints.values()])), 1):
+            found += [k] if any(p.clear for p in people) else []
+            progress("visual", n / len(hints), f"clothes at {t:.1f} s")
+        if not found:
+            return []
+        seen: dict[int, dict[float, list[_Worn]]] = {k: {hints[k][1]: r for r in [look(hints[k][1])]} for k in found}
+
+        def fill(jobs: list[tuple[int, float]], what: str) -> None:
+            for n, ((k, t), people) in enumerate(zip(jobs, pool.map(look, [t for _, t in jobs])), 1):
+                seen.setdefault(k, {})[t] = people
+                progress("visual", n / len(jobs), f"{what} at {t:.1f} s")
+
+        # The scene of a finding, and a few shots beyond: a scene that is cut in two by a close-up counts as two. What is found there goes on from there.
+        group = {i: (first, last) for first, last in _scenes(scan) for i in range(first, last + 1)}
+        done: set[int] = set()
+        while found:
+            near = {i for k in found for i in range(max(0, min(k - NEXT, group[k][0])), min(len(shots) - 1, max(k + NEXT, group[k][1])) + 1)
+                    if abs(i - k) <= NEXT or max(shots[i][0] - shots[k][1], shots[k][0] - shots[i][1]) <= AROUND} - done  # fmt: skip
+            fill([(k, t) for k in sorted(near) for t in sorted({*moments(k)[::2], moments(k)[-1]})], "the scene around it")
+            done |= near
+            found = [k for k in near if any(evidence.clearly_dressed([p.best for _, p in mine]) for mine in _tracks(seen[k], 5 * CLOTHES_STEP))]
+        middle = _middle(suite.concepts.prints(known), [p for looks in seen.values() for ps in looks.values() for p in ps])
+        _recognise(seen, middle, 5 * CLOTHES_STEP)
+        some = [k for k in sorted(done) if any(p.clear or evidence.sheer_near(p.best) or p.like >= evidence.SAME_DRESS - 0.1 for ps in seen[k].values() for p in ps)]
+        fill([(k, t) for k in some for t in moments(k) if t not in seen[k]], "clothes")
+        _recognise(seen, middle, 3 * CLOTHES_STEP)
+        return [s for part in pool.map(lambda k: _wearing(info, ws, suite, shots[k], seen[k]), some) for s in part]
+
+
+def _tracks(looks: dict[float, list[_Worn]], hold: float) -> list[list[tuple[float, _Worn]]]:
+    """Everybody in a shot, each followed through its pictures. By their looks as well as their place: people who pass each other
+    would be mixed up by the place alone, and somebody else would be hidden from then on."""
+    tracks: list[list[tuple[float, _Worn]]] = []
+    for t in sorted(looks):
+        pairs = []
+        for n, track in enumerate(tracks):
+            at, last = track[-1]
+            if t - at <= hold:
+                for m, p in enumerate(looks[t]):
+                    if (near := iou(last.box, p.box)) >= 0.25:
+                        pairs.append((near + (float(last.look @ p.look) if p.look is not None and last.look is not None else 0.0), n, m))
+        taken: tuple[set, set] = (set(), set())
+        for _, n, m in sorted(pairs, reverse=True):
+            if n not in taken[0] and m not in taken[1]:
+                taken[0].add(n), taken[1].add(m)
+                tracks[n].append((t, looks[t][m]))
+        tracks += [[(t, p)] for m, p in enumerate(looks[t]) if m not in taken[1]]
+    return tracks
+
+
+def _middle(film: np.ndarray, people: list[_Worn]) -> np.ndarray:
+    """What all pictures have in common. Any two film pictures look alike; what tells people apart is the rest."""
+    unit = lambda v: v / np.maximum(1e-6, np.linalg.norm(v, axis=1, keepdims=True))  # noqa: E731
+    return (unit(film).mean(axis=0) + unit(np.concatenate([p.prints for p in people])).mean(axis=0)) / 2
+
+
+def _recognise(seen: dict[int, dict[float, list[_Worn]]], middle: np.ndarray, hold: float) -> None:
+    """Compare everybody with the clear findings in the other shots: within one shot even strangers share light and background."""
+
+    def unit(v: np.ndarray) -> np.ndarray:
+        d = v / np.maximum(1e-6, np.linalg.norm(v, axis=1, keepdims=True)) - middle
+        return d / np.maximum(1e-6, np.linalg.norm(d, axis=1, keepdims=True))
+
+    for p in (p for looks in seen.values() for ps in looks.values() for p in ps):
+        p.look = unit(p.prints)[1]
+    clear = []
+    for k, looks in seen.items():
+        sure = [mine for mine in _tracks(looks, hold) if evidence.clearly_dressed([p.best for _, p in mine])]
+        clear += [(k, v) for mine in sure for _, p in mine for v, w in zip(unit(p.prints), p.worn) if evidence.sheer(w)]
+    for k, looks in seen.items():
+        others = np.array([v for at, v in clear if at != k])
+        for p in (p for ps in looks.values() for p in ps):
+            p.like = float((unit(p.prints) @ others.T).max()) if len(others) else -1.0
+
+
+def _wearing(info, ws: Workspace, suite: Suite, shot: tuple[float, float], looks: dict[float, list[_Worn]]) -> list[dict]:
+    """Everybody in one shot who wears see-through clothes, from the first to the last picture they are in."""
+    a, b = shot
+    times = sorted(looks)
+    who = {(t, p.box): p for t in times for p in looks[t]}
+
+    def there(t: float, box: Box, least: float) -> Box | None:
+        def ask() -> list[float] | None:
+            f = grab(info, t, 960)
+            at = None if f is None else _around_them(suite, f, box, lambda o: iou(o, box) >= least)
+            return at and list(map(float, at))
+
+        at = ws.cached("clothes", [CLOTHES_VERSION, "follow", suite.names, round(t, 4), box, *([least] if least != 0.4 else [])], ask)
+        return tuple(at) if at else None
+
+    own = [t for t in _tracks(looks, 3 * CLOTHES_STEP) if evidence.dressed([(p.best, p.like) for _, p in t])]
+    known: list[list[tuple[float, Box]]] = []
+    for t in ([(at, p.box) for at, p in track] for track in own):  # somebody walked past: seen again in the same place a moment later, it is the same person
+        before = next((k for k in known if 0 < t[0][0] - k[-1][0] <= AGAIN_THERE and iou(k[-1][1], t[0][1]) >= 0.4), None)
+        if before:
+            before += t
+        else:
+            known.append(t)
+    # The surest first: what is found of the same person a second time belongs to them.
+    rest = sorted(known, key=lambda t: (-sum(who[x].clear or who[x].like >= evidence.SAME_DRESS for x in t), -len(t)))
+
+    def follow(some: list[float], t: float, box: Box, edge: float) -> tuple[list[tuple[float, Box]], float]:
+        """The same person in the pictures before or after, where they were not found at first: looked for in that place only, until
+        they are gone. Somebody quick is somewhere else after one step, so a miss is tried again in small ones.
+        Returns where the finding ends as well: the edge of the shot if they never left."""
+        more: list[tuple[float, Box]] = []
+        for goal in some:
+            met = max((b for track in rest for at, b in track if at == goal), key=lambda b: iou(b, box), default=None)
+            if met and iou(met, box) >= 0.4 or (met := there(goal, box, 0.4)):  # they were recognised here themselves: better than any guess
+                t, box = goal, met
+                more.append((t, box))
+                continue
+            n = max(1, round(abs(goal - t) / CLOTHES_FINE))
+            for between in [round(t + (goal - t) * m / n, 4) for m in range(1, n + 1)]:
+                if not (at := there(between, box, 0.25)):
+                    return more, between
+                t, box = between, at
+                more.append((t, box))
+        return more, edge
+
+    out = []
+    # A few clear looks are enough for as long as this person can be followed: the cloth stays what it is when they turn away.
+    while rest:
+        track = rest.pop(0)
+        mine = [who[x] for x in track]
+        before, gone0 = follow([t for t in reversed(times) if t < track[0][0]], *track[0], a)
+        after, gone1 = follow([t for t in times if t > track[-1][0]], *track[-1], b)
+        track = [*before[::-1], *track, *after]
+        at = dict(track)
+        rest = [t for t in rest if 2 * sum(x in at and iou(at[x], box) >= 0.4 for x, box in t) < len(t)]
+        mine += [who[x] for x in [*before, *after] if x in who]
+        if not evidence.dressed([(p.best, p.like) for p in mine], sum(t in looks for t, _ in track)):
+            continue
+        track = _full_figure(track)
+        start = a if gone0 == a else max(a, track[0][0] - CLOTHES_REACH)
+        end = b if gone1 == b else min(b, track[-1][0] + CLOTHES_REACH)
+        keys = [{"t": round(t, 4), "box": [round(float(v), 4) for v in box]} for t, box in track]
+        out.append({"id": f"v-sheer-{track[0][0]:.2f}-{len(out)}", "label": "nudity", "score": SHEER, "modality": "visual", "provider": "local-vision",
+                    "start": round(start, 4), "end": round(end, 4),
+                    "regions": [{"keyframes": keys, "shape": "ellipse"}], "note": "Clothes that may be see-through",
+                    "evidence": {"frames": len(track), "clear": sum(p.clear for p in mine), "like": round(float(np.median([p.like for p in mine])), 2), "certain": False}})  # fmt: skip
+    return out
+
+
+def _full_figure(track: list[tuple[float, Box]]) -> list[tuple[float, Box]]:
+    """Head to foot in every picture: where only a part of the person was found, they are as large as just before and after."""
+    out = []
+    for t, (x, y, w, h) in track:
+        near = np.array([b for at, b in track if 0 < abs(at - t) <= 2 * CLOTHES_STEP + 0.05])
+        if len(near) and (w < 0.6 * np.median(near[:, 2]) or h < 0.85 * np.median(near[:, 3])):
+            left, top, wide, tall = (float(v) for v in np.median(near, axis=0))
+            if w < 0.6 * wide:
+                x, w = min(x, left), max(x + w, left + wide) - min(x, left)
+            y, h = min(y, top), max(y + h, top + tall) - min(y, top)
+        out.append((t, (x, y, w, h)))
+    return out
+
+
+def _standing(suite: Suite, f, box: Box) -> Box:
+    """The whole person. In enlarged parts of a picture somebody can be cut in two, so strips of full height around them are looked at again."""
+    if box[3] >= 0.85:
+        return box
+    found = _around_them(suite, f, box, lambda o: _inside(box, o) >= 0.7 and o[2] <= 1.6 * box[2])
+    return hull([box, found]) if found else box
+
+
+def _around_them(suite: Suite, f, box: Box, fits: Callable[[Box], bool]) -> Box | None:
+    """The best person in a strip of full height around a place where somebody is known to be."""
+    x, _, w, _ = box
+    find, width = suite.outline or suite.people, f.shape[1]
+    for left, right in ((x - 0.8 * w, x + 1.8 * w), (x + w / 2 - 0.28, x + w / 2 + 0.28)):
+        a, b = int(max(0.0, left) * width), int(min(1.0, right) * width)
+        for _, (p, q, u, v) in find(f[:, a : max(b, a + 8)]):  # the best one comes first
+            o = (a / width + p * (b - a) / width, q, u * (b - a) / width, v)
+            if fits(o):
+                return o
+    return None
+
+
 def _who(f, suite: Suite) -> list[dict]:
     """The larger people in a picture, each seen alone by the second model: it can tell a man without a shirt from a naked woman."""
     if not suite.concepts or not suite.people:
@@ -454,6 +717,20 @@ def ranges(samples: list[dict], rule: Rule, shots: list, span: float) -> list[tu
     return out
 
 
+def _whole(box: Box, t: float, people: list[tuple[float, list[Box]]]) -> Box:
+    """The whole person a naked part belongs to. A detector that sees only the upper half in one picture saw all of them just before or after."""
+    for _, boxes in sorted((abs(at - t), found) for at, found in people if abs(at - t) <= BODY):
+        around = [p for p in boxes if _inside(box, p) >= 0.8 or iou(box, p) >= 0.6]
+        if around:
+            return hull([box, min(around, key=lambda p: p[2] * p[3])])
+    return box
+
+
+def _inside(a: Box, b: Box) -> float:
+    """Share of a that lies in b."""
+    return overlap((a[0], a[0] + a[2]), (b[0], b[0] + b[2])) * overlap((a[1], a[1] + a[3]), (b[1], b[1] + b[3])) / max(1e-9, a[2] * a[3])
+
+
 def _places(rule: Rule, row: dict) -> list[Box]:
     """Where in one picture the finding is. Empty: not known."""
     if rule.label == "nudity":
@@ -525,6 +802,14 @@ def _signals(rule: Rule, a: float, b: float, rows: list[dict], shots: list) -> l
              "naked": r.get("naked"), "wounds": bool(r.get("wounds"))} for r in rows if a - 1e-3 <= r["t"] <= b]  # fmt: skip
     if not mine:
         return []
+    if rule.label == "nudity":
+        first, last = next(((x, y) for x, y in shots if x - 1e-3 <= mine[0]["t"] < y), (a, b))
+        near = [r for r in rows if max(first - 1e-3, a - BODY) <= r["t"] < min(last, b + BODY)]
+        people = [(r["t"], [tuple(p) for p in r["people"]]) for r in near if r.get("people")]
+        exact = {r["t"] for r in near if r.get("exposed")}  # a detector for body parts gave these places: they are meant to be small
+        for r in mine:
+            if r["t"] not in exact:
+                r["boxes"] = _distinct([_whole(box, r["t"], people) for box in r["boxes"]])
     wounds = [r for r in mine if r["wounds"]] if rule.label == "gore" else []
     if sum(not r["boxes"] for r in wounds) * 2 >= len(wounds) > 0:  # in most pictures it is everywhere: hide all of it, no switching back and forth
         for r in mine:

@@ -379,3 +379,13 @@ def test_pictures_at_the_wrong_time_are_reported(rendered, tmp_path):
         (check,) = [c for c in verify(info, ws, POLICY, edl, output)["checks"] if c["check"] == "playable"]
         assert check["status"] == status, check
     assert any("away from their time" in p for p in check["problems"]), check
+
+
+def test_a_blur_rounded_a_hair_past_a_cut_does_not_reach_into_the_next_shot(rendered, tmp_path):
+    """Seen in a real film: the end of the edit was rounded up by less than 0.1 ms, and the first picture of the next shot was reported as not blurred."""
+    path = shutil.copy(rendered[0], tmp_path / "source.mp4")
+    info, ws = pipeline.open_video(path)
+    edl = make_edl(info, (2, 4.00005, [{"type": "blur_full"}]), (3, 4, CUT))
+    result, _ = pipeline.render_edl(info, ws, POLICY, edl, tmp_path / "out.mp4")
+    blurs = next(c for c in verify(info, ws, POLICY, edl, result.output)["checks"] if c["check"] == "blurs")
+    assert blurs["status"] == "pass", blurs

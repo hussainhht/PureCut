@@ -35,6 +35,56 @@ ALIKE = 0.5  # a harmless look-alike has to fit this much better than a wound to
 SEX_LOOK = 0.3  # `sexual` in the first pass that is worth a close look; the act itself is judged per scene (explicit.py)
 
 
+AFTER = 1.5  # seconds after a killing blow in which what it left behind stays hidden, unless the picture turns harmless before
+LEFT = 0.4  # the score of such a picture: enough to keep a range open, not enough to open one
+
+
+SHEER_LOOK = -5.5  # how well see-through clothes have to fit a whole picture before the people in it are asked about, one by one
+
+
+def sheer(worn: dict) -> bool:
+    """See-through clothes on one person: the description has to fit well, much better than any ordinary clothes, and a woman.
+
+    Measured on one film of an hour: 7 shots it finds were missed by everything else, and nothing it finds lies outside the scenes
+    with such a dress. White, silk and thin dresses fit the description a little, so a small lead means nothing.
+    """
+    return worn["sheer"] >= -1.5 and worn["sheer"] - worn["opaque"] >= 2.0 and worn["woman"] >= 1.5
+
+
+SHEER_NEAR = -4.0  # how well see-through clothes have to fit next to a shot where they were seen for sure
+SAME_DRESS = 0.7  # likeness of two people in different shots that makes them the same person in the same clothes
+
+
+def sheer_near(worn: dict) -> bool:
+    """The same question close to a shot where the answer was a clear yes. Never asked anywhere else: over a whole film it would find silk and white linen."""
+    return worn["sheer"] >= SHEER_NEAR and worn["sheer"] - worn["opaque"] >= 1.5 and worn["woman"] >= 1.0
+
+
+def clearly_dressed(worn: Sequence[dict], pictures: int = 0) -> bool:
+    """See-through clothes on one person who was followed through a shot. With many pictures of them, one lucky one is no proof."""
+    clear = sum(sheer(w) for w in worn)
+    return clear > 0 and (clear >= 4 or 6 * clear >= max(pictures, len(worn)))
+
+
+def dressed(track: Sequence[tuple[dict, float]], pictures: int = 0) -> bool:
+    """Whether one person, followed through a shot, wears the see-through clothes that were seen in this scene.
+
+    track: for every picture how well clothes fit, and the likeness to the clear findings in other shots. pictures: all of the
+    pictures this person could be followed through, if they were only recognised in some. Either the cloth is
+    clear on its own, or the person is recognised in half of the pictures and the cloth is in the picture, or the cloth looks
+    see-through in half of them. In a real film the same dress scored -2 in one shot and +4 in the next, while the likeness was
+    0.71 to 0.97 for the woman who wore it and mostly far below 0.7 for everybody else.
+    """
+    worn, n = [w for w, _ in track], max(pictures, len(track))
+    if clearly_dressed(worn, pictures):
+        return True
+    known = sum(like >= SAME_DRESS and w["woman"] >= 1.5 for w, like in track)
+    if 2 * known >= n and max(w["sheer"] for w in worn) >= SHEER_NEAR:
+        return True
+    thin = sum(sheer_near(w) for w in worn)
+    return thin >= 2 and 2 * thin >= n
+
+
 def rule(label: str) -> Rule:
     return next(r for r in RULES if r.label == label)
 
@@ -167,7 +217,21 @@ def _gore(sample: dict) -> float:
     seen = float(np.sqrt(first * max(wound, clear, blood)))
     if sample.get("alike", -99.0) >= ALIKE:  # looked at again, it is a red lamp or an implant
         seen = min(seen, 0.3)
-    return max(seen, act(sample))
+    return max(seen, act(sample), LEFT if sample.get("aftermath") else 0.0)
+
+
+def aftermath(rows: Sequence[dict]) -> list[int]:
+    """The pictures of one shot, in order, that show what a killing blow has left: from the last picture of the blow until
+    something harmless fits as well as the violence, for AFTER seconds at most. The blow is over then, so nothing else reports it."""
+    blows = [k for k, r in enumerate(rows) if act(r) >= rule("gore").enter]
+    out = []
+    for k in range(blows[-1] + 1, len(rows)) if blows else ():
+        r = rows[k]
+        worst = max(r.get(c, -99.0) for c in ("c_behead", "c_gore", "c_carcass", "c_blood"))
+        if r.get("flat") or r["t"] - rows[blows[-1]]["t"] > AFTER or worst < -3.5 or worst - r.get("c_neutral", -99.0) < 0.5:
+            break
+        out.append(k)
+    return out
 
 
 def recognised(sample: dict) -> bool:

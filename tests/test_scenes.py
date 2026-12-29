@@ -140,6 +140,16 @@ def test_a_doubtful_scene_hides_only_the_shots_with_the_act():
     assert [(p["start"], p["end"]) for p in parts] == [(3.0, 6.0), (12.0, 18.0)] and all(p["score"] < CUT for p in parts)
 
 
+def test_a_weak_neighbour_of_a_doubtful_scene_keeps_the_blur_on_the_person():
+    """Seen in a real film: a person in a thin dress next to one doubtful shot was hidden with the whole picture around them."""
+    weak, act = (0.41, 0.39), (0.6, 0.6)
+    film_ = shots(TALK, weak, act, TALK, act, TALK)
+    ranges_ = lambda **kw: [(s["start"], s["end"]) for s in sequences(film_, [(0, 5)], **kw)]  # noqa: E731
+    assert ranges_() == [(3.0, 9.0), (12.0, 15.0)]  # nobody was located: the whole picture stays hidden
+    assert ranges_(hidden=[(3.5, 5.0)]) == [(6.0, 9.0), (12.0, 15.0)]
+    assert ranges_(hidden=[(3.5, 9.0)]) == [(6.0, 9.0), (12.0, 15.0)]  # a shot that may show the act is hidden whole, whoever was located in it
+
+
 def test_scenes_are_never_joined_across_a_scene_change():
     assert len(sequences(shots(SEX, SEX, SEX, SEX), [(0, 1), (2, 3)])) == 2
 

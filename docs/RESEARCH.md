@@ -157,6 +157,13 @@ settings that helped without changing a result.
 ## What this means
 
 - Findings of kissing, intimacy and gore are suggestions. They need a reviewer.
+- See-through clothes: tried on one real episode of an hour, in which the owner twice reported a missed dress. Asked about each person alone,
+  SigLIP 2 fits "see-through" to that dress far better than any ordinary clothes, by 2 to 5 logits, but only where it is seen well: the same dress
+  scored +4 in one shot and -2 in another. The first version judged every shot alone and left the woman uncovered in eight shots of that scene and partly uncovered in a few more.
+  Compared with the clear pictures of other shots (picture embeddings of the person, minus what all people and pictures have in common), she
+  reached a likeness of 0.71 to 0.97, and nearly everybody else stayed below 0.7. So the likeness decides close to a clear finding, and the limit for
+  the whole film stayed. One clear picture among 15 to 40 of the same person pointed at somebody else, so one is not enough. That is
+  one dress in one film, no recall figure. It looks at about one picture per second on eight cores without a GPU, and at more than a thousand in this film.
 - We have no labelled set for nudity and explicit scenes, so there is no honest recall figure for them.
 - The second look at the finished film uses the same picture models. It finds mistakes in editing, not what the models cannot see.
   For English and Arabic sound a different model listens as well.

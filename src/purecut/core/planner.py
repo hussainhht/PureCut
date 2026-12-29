@@ -94,7 +94,7 @@ def build_edl(
             # confidence, nor bridge two confirmed removals across safe dialogue.
             contextual = [s for s in group if rule["id"] == "R1" and s.get("evidence", {}).get("context_only")]
             direct = [s for s in group if s not in contextual] if contextual else group
-            clusters = _cluster(direct, ctx.shots) + _cluster(contextual, gap=0.001)
+            clusters = [part for c in _cluster(direct, ctx.shots) for part in _without_faint(c, rule, ctx.shots)] + _cluster(contextual, gap=0.001)
             for cluster in clusters:
                 d = _visual_decision(cluster, rule, policy, ctx, reviewed, cards, info.duration, edl["notes"], tracker)
                 if d:
@@ -141,7 +141,34 @@ def _same_shot(a: float, b: float, shots: Sequence[tuple[float, float]]) -> bool
 def _blinks(cluster: list[dict], shots: Sequence[tuple[float, float]]) -> list[tuple[float, float]]:
     """Gaps between two sightings by a detector in one shot. What was there before and after was there in between."""
     seen = merge([(s["start"], s["end"]) for s in cluster if _model_only(s)])
-    return [(a, b) for (_, a), (b, _) in zip(seen, seen[1:]) if _same_shot(a, b, shots)]
+    # A gap that touches a cut has a sighting on one side only: the other one is in the next shot.
+    return [(a, b) for (_, a), (b, _) in zip(seen, seen[1:]) if b - a <= BLINK and any(x + 0.02 < a and b < y - 0.02 for x, y in shots)]
+
+
+def _without_faint(cluster: list[dict], rule: dict, shots: Sequence[tuple[float, float]]) -> list[list[dict]]:
+    """A finding too weak to act on says nothing about the shot beside it: it only counts together with a real one in its own shot.
+
+    The first part is what is acted on. What is taken out follows on its own, so it leaves the usual note.
+    """
+    def weak(s: dict) -> bool:
+        return _model_only(s) and not s.get("regions") and s["score"] < rule["thresholds"]["review"]
+
+    real = [(s["start"], s["end"]) for s in cluster if not weak(s)]
+    if not real or not shots:
+        return [cluster]
+    lit = [x for x in shots if any(overlap(x, r) > 0.02 for r in real)]
+    apart = [s for s in cluster if weak(s) and not any(overlap((s["start"], s["end"]), x) > 0.02 for x in lit)]
+    return [[s for s in cluster if s not in apart], *([s] for s in apart)] if apart else [cluster]
+
+
+def _faint(cluster: list[dict], rule: dict, shots: Sequence[tuple[float, float]]) -> list[tuple[float, float]]:
+    """Where only a finding too weak to act on says that there is something, next to somebody who was located in the same shot.
+
+    Such a finding would hide nothing on its own, so it is no reason to hide the whole picture: it means the person beside it.
+    """
+    weak = [(s["start"], s["end"]) for s in cluster if _model_only(s) and not s.get("regions") and s["score"] < rule["thresholds"]["review"]]
+    known = [(s["start"], s["end"]) for s in cluster if s.get("regions") or not _model_only(s) or s["score"] >= rule["thresholds"]["review"]]
+    return [(a, b) for a, b in subtract(merge(weak), merge(known)) if _same_shot(a, b, shots)]
 
 
 def _reach(own: tuple[float, float], span: tuple[float, float], blinks: list[tuple[float, float]]) -> tuple[float, float]:
@@ -363,6 +390,7 @@ def _actions(a, cluster, rule, policy, ctx, s, e, tracker, reasons) -> list[dict
         located: list[tuple[float, float]] = []  # where a visible region was given
         blinks = _blinks(cluster, ctx.shots)
         edges = [(x["start"], x["end"]) for x in cluster if _model_only(x) and not x.get("regions") and x["end"] - x["start"] <= 0.3]
+        edges += _faint(cluster, rule, ctx.shots)
         for sig in cluster:
             for region in sig.get("regions", []):
                 if not _on_screen(region):

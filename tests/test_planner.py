@@ -127,6 +127,58 @@ def test_an_edge_already_covered_by_a_dense_track_does_not_flash_full_frame():
     assert d["actions"][0]["regions"][0]["end"] == d["end"] == 11.6
 
 
+def test_a_finding_too_weak_to_act_on_does_not_hide_the_picture_around_a_person():
+    def track(region, a, b):
+        return {**region, "tracked": True, "start": a, "end": b}
+
+    def lost(region, a, b):
+        return {**track(region, a, b), "lost": [{"start": a, "end": 10.0}]}
+
+    person = sig("nudity", 10, 11, 0.6, regions=[{**BOX, "tracked": False}])
+
+    def regions(first, tracker=track, shots=((9, 12),)):
+        edl = build_edl(info(), POLICY, [doc(first, person)], Context(shots=list(shots)), tracker)
+        return [r for d in edl["decisions"] for a in d["actions"] for r in a.get("regions", [])]
+
+    def whole(rs):
+        return [(r["start"], r["end"]) for r in rs if r["shape"] == "rect"]
+
+    faint = sig("nudity", 9.2, 11, 0.3)
+    (only,) = regions(faint)
+    assert only["start"] <= 9.2 and not whole([only])  # the person is followed back to where the weak finding begins
+    assert whole(regions(faint, lost))  # who cannot be followed is hidden with the whole picture
+    assert whole(regions({**faint, "score": 0.5}))  # and so is a finding that counts on its own
+
+
+def test_a_finding_too_weak_to_act_on_does_not_hide_the_shot_beside_a_real_one():
+    real = sig("nudity", 10, 12, 0.6, regions=[BOX])
+    signals = doc(sig("nudity", 8, 9.9, 0.3), real)
+
+    def spans(shots):
+        edl = build_edl(info(), POLICY, [signals], Context(shots=shots))
+        return [(d["start"], d["end"]) for d in edl["decisions"]], [n["kind"] for n in edl["notes"]]
+
+    assert spans([(8, 10), (10, 12)]) == ([(10, 12)], ["below_threshold"])
+    ((start, _),), _ = spans([(8, 12)])
+    assert start == 8  # in the same shot it may be the same person
+
+
+def test_a_blur_never_reaches_back_across_a_cut():
+    """Seen in a real film: the end of one shot was hidden whole, because the next one began with a person in it."""
+    here, there = (sig("nudity", s, e, 0.6, regions=[{**BOX, "tracked": False}]) for s, e in ((8, 9), (10, 12)))
+    asked = []
+
+    def track(region, a, b):
+        asked.append((a, b))
+        return {**region, "tracked": True, "start": a, "end": b}
+
+    build_edl(info(), POLICY, [doc(here, there)], Context(shots=[(7, 10), (10, 13)]), track)
+    assert asked[1][0] == 10 and asked[0][1] < 9.5
+    asked.clear()
+    build_edl(info(), POLICY, [doc(here, there)], Context(shots=[(7, 13)]), track)
+    assert asked[1][0] <= 9 and asked[0][1] >= 10  # in one shot it was there all the time
+
+
 def test_r2_kiss_is_blurred_and_safe_dialogue_kept():
     words = [{"start": 21.0, "end": 21.5}, {"start": 21.6, "end": 22.5}]
     ctx = Context(cues=[{"id": "c1", "start": 21, "end": 22.5, "text": "We leave tomorrow", "words": words}])

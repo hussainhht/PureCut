@@ -22,6 +22,7 @@ AI model: detectors report what they found and how sure they are, and this polic
   check found no words in it. If speech was not checked, it is blurred. A silence of less than 6 seconds is a pause in a
   conversation: such a shot is blurred as well, so that the conversation does not jump.
 - A shot that matters is kept with a blur when a reviewer marks it with `"relevance": "story"`; `"none"` removes it.
+- See-through clothes are R3. The person is covered in every shot of the scene in which the clothes can be seen, not the whole picture, and the finding waits for a reviewer. It is never a reason to cut.
 - At most 45 seconds in a row are removed for nudity alone. More than that is a scene and belongs under R1 or to a reviewer.
 
 ### Conflicting visual evidence
