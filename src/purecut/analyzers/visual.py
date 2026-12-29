@@ -799,7 +799,7 @@ def link(rows: list[dict], hold: float = 0.7) -> list[list[tuple[float, Box]]]:
 def _signals(rule: Rule, a: float, b: float, rows: list[dict], shots: list) -> list[dict]:
     """One signal per person or place, plus one for the time in which something is there and nobody knows where."""
     mine = [{"t": r["t"], "v": raw_score(r, rule.label), "boxes": _places(rule, r), "dt": r.get("dt", 0.25), "seen": "dt" in r,
-             "naked": r.get("naked"), "wounds": bool(r.get("wounds"))} for r in rows if a - 1e-3 <= r["t"] <= b]  # fmt: skip
+             "naked": r.get("naked"), "wounds": bool(r.get("wounds")), "after": r.get("aftermath", False)} for r in rows if a - 1e-3 <= r["t"] <= b]  # fmt: skip
     if not mine:
         return []
     if rule.label == "nudity":
@@ -815,7 +815,10 @@ def _signals(rule: Rule, a: float, b: float, rows: list[dict], shots: list) -> l
         for r in mine:
             r["boxes"] = []
     hot = [r for r in mine if r["v"] >= rule.stay or r["boxes"]]
-    score = confidence(rule, [r["v"] for r in hot])
+    # Only a carried score extends time without diluting the blow. A real score
+    # numerically equal to LEFT remains evidence, including for other providers.
+    votes = [r["v"] for r in hot if not (rule.label == "gore" and r["after"] and r["v"] == evidence.LEFT)]
+    score = confidence(rule, votes or [r["v"] for r in hot])
     peak = max(r["v"] for r in hot)
     base = {
         "label": rule.label, "score": score, "modality": "visual", "provider": "local-vision",

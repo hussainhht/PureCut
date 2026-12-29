@@ -207,8 +207,9 @@ def test_pictures_without_any_change_are_not_scored_twice_but_everything_else_is
         return model.asked, next(c for c in report["checks"] if c["check"] == "second_look"), report
 
     few, second, report = look(result.output)
-    shutil.rmtree(ws.dir / "verify")
+    # A warm verification cache must not override an explicit request for new scores.
     every, slow, _ = look(result.output, fresh=True)
+    assert look(result.output, fresh=True)[0] == every
     assert few > 0 and every - few >= 6  # of 11 pictures; both look at the places beside a blur more closely
     # The disc is visible outside the blur in both, so both have to say so, at the same place.
     assert second["status"] == slow["status"] == "uncertain" and [p.split()[-1][:6] for p in second["problems"]] == [p.split()[-1][:6] for p in slow["problems"]]

@@ -13,7 +13,7 @@ from pathlib import Path
 
 from . import __version__, report
 from .core import edl as edlmod
-from .core.jobs import record_render
+from .core.jobs import record_render, renders
 from .core import models
 from .core.errors import PureCutError, UsageError
 from .core.policy import Policy, load_policy
@@ -137,6 +137,13 @@ def analyze(a, out: Out) -> int:
     text = "\n".join(f"{k}: {v['status']} {v.get('detail', '')}" for k, v in result["coverage"].items())
     text += f"\n{found['visual']} visual and {found['language']} language finding(s). Next: purecut plan"
     return out.done({"coverage": result["coverage"], "findings": found, "dropped": result["dropped"], "workdir": str(ws.dir)}, text)
+
+
+def _audit_budget(text: str) -> int:
+    value = int(text)
+    if not 0 <= value <= 1000:
+        raise argparse.ArgumentTypeError("Expected 0 to 1000 audit samples")
+    return value
 
 
 def _ints(text: str) -> list[int]:
@@ -317,17 +324,33 @@ def render(a, out: Out) -> int:
     return out.done({**data, **record}, "\n".join(text), REVIEW if data["needs_review"] else OK)
 
 
+def _verification_edl(a, ws, target):
+    """Prefer the immutable list for this render. An explicit --edl always wins."""
+    if not getattr(a, "edl", None):
+        for row in sorted(renders(ws.dir), key=lambda r: int(r["id"][1:]), reverse=True):
+            if Path(row["output"]).resolve() == Path(target).resolve():
+                name = f"r{int(row['id'][1:]):03d}.edl.json"
+                path = ws.dir / "renders" / name
+                if not path.is_file():
+                    raise UsageError("The render snapshot is missing", hint="Specify the matching --edl file")
+                return edlmod.load_edl(path)
+    return _load(a, ws)
+
+
 def verify(a, out: Out) -> int:
     from .verify import verify as check
 
     info, ws = _open(a)
-    policy, edl = _policy(a), _load(a, ws)
+    policy = _policy(a)
     record = read_json(ws.path("render.json")) if ws.path("render.json").is_file() else {}
     target = a.output or record.get("output")
     if not target:
         raise UsageError("Which file should be checked?", hint="purecut verify VIDEO -o EDITED")
+    edl = _verification_edl(a, ws, target)
+    if record and Path(record["output"]).resolve() != Path(target).resolve():
+        record = {}
     suite, asr = _detectors(a)
-    result = check(info, ws, policy, edl, target, suite=suite, asr=asr, rate=a.fps, full_decode=not a.quick, fresh=a.fresh, progress=out.progress)
+    result = check(info, ws, policy, edl, target, suite=suite, asr=asr, rate=a.fps, full_decode=not a.quick, fresh=a.fresh, audit_samples=a.audit_samples, progress=out.progress)
     path = ws.path("report.md")
     path.write_text(report.markdown(edl, policy, result, record or None), encoding="utf-8")
     rows = [(c["status"], c["check"], c["detail"]) for c in result["checks"]]
@@ -345,8 +368,28 @@ def _verdict(result: dict) -> str:
     return f"Result of the checks: {result['result']}. {waiting}{result['statement']}"
 
 
+def _repair_reason(report: dict, history: list[dict]) -> str | None:
+    """Continue only for new actionable evidence and strictly improving checks."""
+    checks = report["checks"]
+    findings = report.get("new_findings", [])
+    previous = history[-1] if history else None
+    current = {"findings": len(findings), "failures": sorted(c["check"] for c in checks if c["status"] == "fail"),
+               "problems": sum(len(c.get("problems", [])) for c in checks)}
+    history.append(current)
+    if any(name != "second_listening" for name in current["failures"]):
+        return "technical_failure"
+    if not findings:
+        return "no_new_findings"
+    if previous and (current["findings"] >= previous["findings"] or current["problems"] >= previous["problems"]
+                     or set(current["failures"]) - set(previous["failures"])):
+        return "no_improvement"
+    if len(history) >= 4:
+        return "repair_limit"
+    return None
+
+
 def edit(a, out: Out) -> int:
-    """analyze + plan + render + verify, repeating the last three once when the second look finds more."""
+    """analyze + plan + render + verify, with at most three correction passes."""
     from .pipeline import default_output, write_story
 
     a.output = a.output or str(default_output(_open(a)[0]))
@@ -359,7 +402,8 @@ def edit(a, out: Out) -> int:
     silent.done = lambda data, text="", code=OK: (print(text, file=sys.stderr), code)[1]
     analyze(a, silent)
     _, ws = _open(a)
-    for turn in range(2):
+    history = []
+    for _ in range(4):
         code = plan(a, silent)
         if write_story(ws, _policy(a), _load(a, ws), out.progress)["cards"]:
             code = plan(a, silent)
@@ -371,11 +415,13 @@ def edit(a, out: Out) -> int:
         render(a, silent)
         a.overwrite = True
         code = verify(a, silent)
-        found = read_json(ws.path("verify.json")).get("new_findings")
-        if not found or turn:
+        result = read_json(ws.path("verify.json"))
+        reason = _repair_reason(result, history)
+        if reason:
             break
-    result = read_json(ws.path("verify.json"))
-    text = f"{a.output}\n{_verdict(result)}\nReport: {ws.path('report.md')}"
+    result["repair"] = {"passes": history, "stop": reason}
+    write_json(ws.path("verify.json"), result)
+    text = f"{a.output}\n{len(history) - 1} correction pass(es), stopped: {reason}\n{_verdict(result)}\nReport: {ws.path('report.md')}"
     return out.done({"output": a.output, "verify": result, "report": str(ws.path("report.md"))}, text, code)
 
 
@@ -503,7 +549,8 @@ def parser(as_json: bool = False) -> argparse.ArgumentParser:
         if video:
             c.add_argument("video")
         if edl:
-            c.add_argument("--edl", help="edit list (default: edl.json in the working folder)")
+            default = "matching render snapshot, then edl.json" if name == "verify" else "edl.json in the working folder"
+            c.add_argument("--edl", help=f"edit list (default: {default})")
         return c
 
     def detectors(c) -> None:
@@ -568,9 +615,13 @@ def parser(as_json: bool = False) -> argparse.ArgumentParser:
     c.add_argument("-o", "--output", help="the edited video (default: the last one rendered)")
     c.add_argument("--quick", action="store_true", help="do not decode the whole file")
     c.add_argument("--fresh", action="store_true", help="score every picture again, also those that are the same as in the original (much slower)")
+    verify_parser = c
     c = add("edit", edit, "analyze, plan, render and verify in one go")
     analysis(c), rendering(c), censor(c)
     c.add_argument("--yes", action="store_true", help="do not stop for review; open questions are listed in the report")
+    for command in (verify_parser, c):
+        command.add_argument("--audit-samples", type=_audit_budget, default=0, metavar="N",
+                             help="check N additional output frames with nsfw-levels, independent of first-pass scores (1-1000)")
     c.set_defaults(quick=False)
     c = add("studio", studio, "Compare the original and the edited video side by side in the browser, and collect feedback. Local only", video=False)
     c.add_argument("--job", help="open this job (the id is in the job list of the page)")

@@ -75,6 +75,8 @@ def sequences(shots: Sequence[Shot], scenes: Sequence[tuple[int, int]], hidden: 
                 for i, k in enumerate(doubtful):
                     if i and doubtful[i - 1] == k - 1:
                         out[-1]["end"] = round(shots[k].end, 4)
+                        if shots[k].bare >= SKIN:
+                            out[-1]["score"] = max(out[-1]["score"], ASK)
                     else:
                         out.append({**whole, "score": max(whole["score"], ASK if shots[k].bare >= SKIN else 0.0), "id": f"v-explicit-{shots[k].start:.2f}", "start": round(shots[k].start, 4), "end": round(shots[k].end, 4)})
         for k in range(first, last + 1):

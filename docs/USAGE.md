@@ -113,3 +113,17 @@ alarms per hour for each rule. Format of the labels: `{"version": "1.0", "durati
 
 `purecut clean FILE` deletes temporary data and keeps the edit list and reports. `purecut clean FILE --all` deletes everything
 PureCut stored for that video. The video itself is not touched.
+
+## Additional quality checks
+
+Use `purecut verify "Film.mkv" -o "copy.mp4" --audit-samples 40 --json` for a separate sample of actual output frames alongside the usual checks.
+The local nsfw-levels model scores these even where the first pass proposed nothing. The budget is 1 to 1000, with zero disabling the extra work.
+Read sample_audit for output and source seconds, scores and uncertainty. Cards have no source picture. Sparse samples can miss short appearances.
+
+Verification uses the newest render snapshot matching the output path. Use `--edl FILE` to specify another reference.
+If you replace a file outside PureCut, check the snapshot yourself. `--fresh` bypasses source and output picture-score caches.
+Center-only edits and sound too short or quiet for comparison are uncertain.
+
+`purecut edit` accepts the same sample budget. Up to three automatic corrections can follow the first render.
+The planner uses stored findings and the renderer reuses unchanged chunks. See the stop reason and pass counts under repair in verify.json.
+A sample-only alert never authorizes an edit. Review unresolved findings before using the result.

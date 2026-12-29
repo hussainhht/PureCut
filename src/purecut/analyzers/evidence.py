@@ -222,14 +222,19 @@ def _gore(sample: dict) -> float:
 
 def aftermath(rows: Sequence[dict]) -> list[int]:
     """The pictures of one shot, in order, that show what a killing blow has left: from the last picture of the blow until
-    something harmless fits as well as the violence, for AFTER seconds at most. The blow is over then, so nothing else reports it."""
-    blows = [k for k, r in enumerate(rows) if act(r) >= rule("gore").enter]
-    out = []
-    for k in range(blows[-1] + 1, len(rows)) if blows else ():
-        r = rows[k]
+    something harmless fits as well as the violence, for AFTER seconds at most. The blow is over then, so nothing else reports it.
+    Every blow of the shot counts, not only the last one."""
+    out, blow = [], None  # blow: when the last one was seen, as long as what it left may still be in the picture
+    for k, r in enumerate(rows):
+        if act(r) >= rule("gore").enter:
+            blow = r["t"]
+            continue
+        if blow is None:
+            continue
         worst = max(r.get(c, -99.0) for c in ("c_behead", "c_gore", "c_carcass", "c_blood"))
-        if r.get("flat") or r["t"] - rows[blows[-1]]["t"] > AFTER or worst < -3.5 or worst - r.get("c_neutral", -99.0) < 0.5:
-            break
+        if r.get("flat") or r["t"] - blow > AFTER or worst < -3.5 or worst - r.get("c_neutral", -99.0) < 0.5:
+            blow = None
+            continue
         out.append(k)
     return out
 

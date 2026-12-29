@@ -62,13 +62,18 @@ def _score(rule: str, labels: list[Interval], found: list[Interval], bounds: lis
     extra = subtract(found, widen(labels))
     # Only a gap equal to the entire labelled interval is an event miss.
     hits = len(set(labels).difference(missing))
+    missed_seconds = _seconds(subtract(labels, found))
+    excess_seconds = _seconds(subtract(found, labels))
     return {
         "labelled": len(labels),
         "found": len(found),
         "labelled_seconds": _seconds(labels),
         "found_seconds": _seconds(found),
         "covered_seconds": _covered(labels, found),
+        "missed_seconds": missed_seconds,
+        "excess_seconds": excess_seconds,
         "events_hit": hits,
+        "events_missed": len(labels) - hits,
         "missed": times(missing),
         "false_alarms": times(extra),
         "false_alarm_seconds": _seconds(extra),
@@ -76,10 +81,12 @@ def _score(rule: str, labels: list[Interval], found: list[Interval], bounds: lis
 
 
 def evaluate(found: list[dict], truth: dict, *, tolerance: float = 0.5) -> dict:
-    """Time scores use exact overlap. Tolerance applies to event hits and reported gaps.
+    """Time scores (including missed_seconds and excess_seconds) use exact overlap.
 
-    Events are continuous stretches within one rule and one reviewed window. Overall
-    scores pool counts and seconds by rule, so the wrong rule cannot earn a hit.
+    Tolerance applies to event hits/misses and reported gaps (missed, false_alarms,
+    false_alarm_seconds). Events are continuous stretches within one rule and one
+    reviewed window. Overall scores pool counts and seconds by rule, so the wrong
+    rule cannot earn a hit.
     """
     duration = float(truth["duration"])
     if not 0 < duration < math.inf or not 0 <= tolerance < math.inf:
@@ -116,8 +123,10 @@ def evaluate(found: list[dict], truth: dict, *, tolerance: float = 0.5) -> dict:
     labels, predictions = group(truth["labels"]), group(found)
     rules = {key: _score(key, spans, predictions[key], bounds, tolerance) for key, spans in labels.items()}
     overall = {}
-    for key in ("labelled", "found", "labelled_seconds", "found_seconds", "covered_seconds", "events_hit", "false_alarm_seconds"):
+    for key in ("labelled", "found", "events_hit", "events_missed"):
         overall[key] = sum(row[key] for row in rules.values())
+    for key in ("labelled_seconds", "found_seconds", "covered_seconds", "missed_seconds", "excess_seconds", "false_alarm_seconds"):
+        overall[key] = math.fsum(row[key] for row in rules.values())
     for key in ("missed", "false_alarms"):
         overall[key] = sorted((span for row in rules.values() for span in row[key]), key=lambda s: s["start"])
     for row in [*rules.values(), overall]:
@@ -148,10 +157,11 @@ def main(argv: list[str] | None = None) -> int:
     def fmt(value: float | None, spec: str = ".1%") -> str:
         return format(value, spec) if value is not None else "-"
 
-    print("Rule     Labels Found  Recall Precision Event recall  False(s) False/h")
+    print("Rule     Labels Found  Recall Precision Event recall  Missed(s) Excess(s)  Miss  False(s) False/h")
     for key, row in {**report["rules"], "Overall": report["overall"]}.items():
         print(f"{key:8} {row['labelled']:6} {row['found']:5} {fmt(row['time_recall']):>7} {fmt(row['time_precision']):>9} "
-              f"{fmt(row['event_recall']):>12} {row['false_alarm_seconds']:9.2f} {fmt(row['false_alarms_per_hour'], '.2f'):>7}")
+              f"{fmt(row['event_recall']):>12} {row['missed_seconds']:10.2f} {row['excess_seconds']:9.2f} "
+              f"{row['events_missed']:5} {row['false_alarm_seconds']:9.2f} {fmt(row['false_alarms_per_hour'], '.2f'):>7}")
     return 0
 
 

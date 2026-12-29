@@ -1,0 +1,11 @@
+# Implementation and review
+
+- `analyzers/explicit.py` preserves the review floor across joined shots. Existing thresholds and the sure-sequence path stay intact.
+- `analyzers/evidence.py` and `analyzers/visual.py` propagate aftermath per blow. Review narrowed a proposed global score filter to rows explicitly marked as aftermath. Cached raw model rows remain valid. Regenerate signals with analyze and then plan for existing jobs.
+- `verify.py` groups up to 24 comparison requests within a span of 192 source indices, splitting at gaps above 48. Both streams use FrameTable.begin and exact index selection with passthrough timing. An incomplete batch is retried individually. Cut edges, untouched samples and masks keep their original selection rules. The audio comparison uses timeline items, including card replay and retained tails.
+- `verify --fresh` isolates output picture inference in temporary storage. Normal reuse is unchanged. `--audit-samples N` independently selects output times across equal intervals and requests RGB frames directly. Freepik medium plus high at 0.5 or above triggers uncertainty only. This is a triage threshold without calibration. Missing model, decode gaps and malformed responses cannot count as a clean audit.
+- `cli.py` selects the render snapshot and bounds automatic corrections to three after the initial render. Existing verification signals pass through planning and content-keyed chunk rendering. Sample-only suspicion never writes an edit. The loop stops on technical failure, no findings, no strict decline in both findings and problems, new failing checks or exhaustion. It retains the last report and does not automatically roll back a poorer candidate.
+- `evaluate.py` adds exact missed and excess seconds and counts missed events after tolerance. Events are merged within rule and reviewed windows. Cross-rule seconds are additive. Partial coverage can count as an event hit, so also inspect exact missed duration.
+- `tools/benchmark_session.py` creates a temporary demo and emits two JSON lines. Separate code archives make source comparisons possible without changing the checkout.
+
+No dependency, weights, policy, render format or tracking version changed. Cached inference is upstream of the changed decision logic. Verification reports are recomputed. Human judgments remain necessary for ambiguous content.

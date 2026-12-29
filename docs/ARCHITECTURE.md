@@ -96,7 +96,7 @@ flowchart TD
 
 The planner then applies the policy. The final check (`verify.py`) repeats 1, 3 and 4 on the finished file. It does not score the same
 picture twice: where a frame of the copy comes from a frame of the source that was scored, lies outside every blur, and its miniature is
-the same, the stored score counts. Everything else is scored anew, and `verify --fresh` scores everything.
+the same, the stored score counts. Everything else is scored anew, and `verify --fresh` recomputes picture scores in a temporary workspace. The optional `--audit-samples N` uses a separate schedule across the actual output, bypassing proposal selection and score caches. It shares the careful classifier and can only flag uncertainty.
 
 ### Speed
 

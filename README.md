@@ -48,10 +48,10 @@ The full rules are in the [content policy](src/purecut/policies/POLICY.md).
 
 ## How well does it work?
 
-The editing is exact: cuts and blurs start on the right frame, only the chosen words are silent, and everything else stays as it was.
+PureCut checks cut positions, sampled mask strength, muted audio and sync against the source.
 More than 300 automatic tests check this on generated videos.
 
-The recognition is good, not perfect:
+Available recognition measurements are limited.
 
 | | Measured |
 |---|---|
@@ -60,7 +60,7 @@ The recognition is good, not perfect:
 | Clear English, Arabic and Hindi speech | 6.5%, 16% and 27% of the words are written wrong, so a swear word can be missed |
 | Nudity and explicit scenes | Not measured. The models reported many moments in one real episode; nobody has checked yet how many were right or what was missed |
 
-So look through the result before children see it. A reviewer, your agent or you, makes it clearly better: the picture models only
+Review the result before watching with family or friends. A reviewer, your agent or you, makes it clearly better: the picture models only
 suggest, they do not understand a scene.
 
 [RESEARCH.md](docs/RESEARCH.md) has all measurements, including the errors.
@@ -70,6 +70,7 @@ suggest, they do not understand a scene.
 - [Install](docs/INSTALL.md), [use](docs/USAGE.md), [solve problems](docs/TROUBLESHOOTING.md)
 - [Which agents, systems and files work](docs/COMPATIBILITY.md)
 - [Architecture](docs/ARCHITECTURE.md), [research and measurements](docs/RESEARCH.md), [roadmap](docs/ROADMAP.md)
+- [Session 01 quality report](docs/sessions/session-01/SESSION_REPORT.md)
 - [Example with input and result](examples/README.md)
 - [Notes for agents and contributors](AGENTS.md)
 

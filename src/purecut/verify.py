@@ -7,6 +7,7 @@ nothing wrong. It never means the film is guaranteed to be clean, and the report
 from __future__ import annotations
 
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Iterable
 
 import cv2
@@ -36,7 +37,7 @@ STATUS = ("fail", "uncertain", "not_run", "pass", "not_applicable")
 
 def verify(
     info: MediaInfo, ws: Workspace, policy: Policy, edl: dict, out_path: str | Path, *, suite: Suite | None = None,
-    asr: speech.Transcriber | None = None, rate: float = 2.0, full_decode: bool = True, fresh: bool = False, progress: Progress = no_progress,
+    asr: speech.Transcriber | None = None, rate: float = 2.0, full_decode: bool = True, fresh: bool = False, audit_samples: int = 0, progress: Progress = no_progress,
 ) -> dict:  # fmt: skip
     """`fresh`: score every picture of the output again, also those that are the same as in the source."""
     plan = build_plan(edl, info, ws.frames(), policy)
@@ -45,6 +46,8 @@ def verify(
     v = _Verifier(info, ws, policy, edl, plan, out, out_ws, progress)
     checks = [v.original(), v.structure(full_decode), v.cuts(), v.blurs(), v.sounds(), v.untouched(), v.subtitles()]
     checks += [v.look_again(suite, rate, fresh), v.listen_again(asr)]
+    if audit_samples:
+        checks.append(v.audit(suite, audit_samples))
     report = {
         "output": str(out.path), "source": info.path, "result": min((c["status"] for c in checks), key=STATUS.index),
         "checks": checks, "statement": policy.data["claims"]["statement"],
@@ -115,6 +118,17 @@ class _Verifier:
         a, b = _frame(self.info, self.src_frames, f, size), _frame(self.out, self.out_frames, o, size)
         return None if a is None or b is None else (a, b)
 
+    def _pairs(self, requests):
+        """Compare source and output in small batches, preserving request order."""
+        size = fit(self.info, 480)
+        for group in _groups(requests):
+            mapped = {f: o for f, _ in group if (o := self.out_index(f)) is not None and o < len(self.out_frames)}
+            source = _frames(self.info, self.src_frames, list(mapped), size)
+            output = _frames(self.out, self.out_frames, list(mapped.values()), size)
+            pairs = {f: (source[f], output[o]) for f, o in mapped.items() if f in source and o in output}
+            for f, item in group:
+                yield f, item, pairs.get(f)
+
     def sound(self, which: str, track: int) -> np.ndarray:
         """Mono 16 kHz. For the output, track is the position among the tracks that were kept."""
         if (which, track) not in self.pcm:
@@ -180,8 +194,7 @@ class _Verifier:
             edges += [s + n - 1, s2]
         painter = MaskPainter(self.plan.blurs, fit(self.info, 480), float(self.src_frames.fps))
         checked = hidden = 0
-        for f in _pick(edges, 24):
-            pair = self.pictures(f)
+        for f, _, pair in self._pairs([(f, None) for f in _pick(edges, 24)]):
             if pair is not None:
                 mask = painter.paint(self.src_frames.time(f), self.src_frames.time(f + 1))
                 visible = cv2.dilate(mask, np.ones((5, 5), np.uint8)) == 0
@@ -200,6 +213,7 @@ class _Verifier:
             return _skip("blurs", "not_applicable", "No blur")
         problems, unsure, checked = [], [], 0
         self.progress("verify", 0.3, "checking blurred areas")
+        requests = []
         for op in ops:
             shown = subtract([(op.start, op.end)], self.plan.removed)
             if op.regions:
@@ -213,36 +227,59 @@ class _Verifier:
                 # A time rounded just past a picture's edge does not reach into it: the mask painter leaves the same slack.
                 mine = [f for f in range(first, stop) if min(b, self.src_frames.time(f + 1)) - max(a, self.src_frames.time(f)) > EDGE]
                 frames.update(_pick(mine, 4))
-            for f in sorted(frames):
-                now = self.src_frames.time(f)
-                pair = self.pictures(f)
-                if pair is None:
-                    unsure.append(f"{op.decision}: could not check blur at {clock(now)}")
-                    continue
-                live = [r for r in op.regions if r.get("start", 0) < self.src_frames.time(f + 1) and now < r.get("end", 1e9)]
-                for box in [box_at(r, now) for r in live] if op.regions else [(0, 0, 1, 1)]:
-                    left, shape = _detail_left(*pair, box), _detail_left(*pair, box, SHAPE)
-                    checked += 1
-                    if left is not None and left > 0.45:
-                        problems.append(f"{op.decision}: {left:.0%} of the detail is still visible at {clock(now)}")
-                    elif shape is not None and shape > SHAPE_LEFT:
-                        unsure.append(f"{op.decision}: too soft a blur at {clock(now)}, shapes can still be recognised ({shape:.0%} of them left)")
+            requests.extend((f, op) for f in sorted(frames))
+        # Decode nearby targets once, even when several masks share them.
+        requests.sort(key=lambda request: request[0])
+        for f, op, pair in self._pairs(requests):
+            now = self.src_frames.time(f)
+            if pair is None:
+                unsure.append(f"{op.decision}: could not check blur at {clock(now)}")
+                continue
+            live = [r for r in op.regions if r.get("start", 0) < self.src_frames.time(f + 1) and now < r.get("end", 1e9)]
+            for box in [box_at(r, now) for r in live] if op.regions else [(0, 0, 1, 1)]:
+                left, shape = _detail_left(*pair, box), _detail_left(*pair, box, SHAPE)
+                checked += 1
+                if left is not None and left > 0.45:
+                    problems.append(f"{op.decision}: {left:.0%} of the detail is still visible at {clock(now)}")
+                elif shape is not None and shape > SHAPE_LEFT:
+                    unsure.append(f"{op.decision}: too soft a blur at {clock(now)}, shapes can still be recognised ({shape:.0%} of them left)")
         return _check("blurs", problems, f"{checked} places inside {len(ops)} blurred range(s)", unsure=unsure)
 
     def sounds(self) -> dict:
-        ops = [op for op in self.plan.audio if self.plan.timeline.to_output((op.start + op.end) / 2) is not None]
-        if not ops:
-            return _skip("mutes", "not_applicable", "No sound was edited")
-        problems, unsure = [], []
-        for op in ops:
+        problems, unsure, checked = [], [], 0
+        timeline = self.plan.timeline
+        # Each surviving piece has its own output offset. Cards may replay removed audio.
+        spans = []
+        for item, pos in zip(timeline.items, timeline.starts):
+            if isinstance(item, CardItem):
+                if item.audio:
+                    a, b = item.audio
+                    spans.append((a, min(b, a + item.duration), pos))
+            else:
+                spans.append((item.start, item.end + (timeline.tail if item is timeline.items[-1] else 0), pos))
+        for op in self.plan.audio:
             for t, k in self.kept_tracks():
-                if not op.applies_to(t) or op.channels == "center":
+                if not op.applies_to(t):
                     continue
-                a, b = op.start + 0.03, op.end - 0.03
-                left = self._similar(t, k, a, b)
-                if left is not None and left > 0.35:
-                    (problems if left > 0.6 else unsure).append(f"{op.decision}: the original sound may still be audible at {clock(op.start)} ({left:.0%} alike)")
-        return _check("mutes", problems, f"{len(ops)} muted or beeped range(s) no longer resemble the original", unsure=unsure)
+                for start, end, pos in spans:
+                    a, b = max(start, op.start), min(end, op.end)
+                    if b <= a:
+                        continue
+                    where = f"{op.decision} track {t} at {clock(a)}"
+                    if op.channels == "center":
+                        unsure.append(f"{where}: mono comparison cannot isolate the center channel")
+                        continue
+                    pad = min(0.03, (b - a) / 5)
+                    left = self._similar(t, k, a + pad, b - pad, pos + (a - start) + pad)
+                    if left is None:
+                        unsure.append(f"{where}: too short, quiet or incomplete for comparison")
+                        continue
+                    checked += 1
+                    if left > 0.35:
+                        (problems if left > 0.6 else unsure).append(f"{where}: the original sound may still be audible ({left:.0%} alike)")
+        if not checked and not unsure:
+            return _skip("mutes", "not_applicable", "No sound edit on retained audio")
+        return _check("mutes", problems, f"{checked} muted or beeped track intervals compared", unsure=unsure)
 
     def untouched(self) -> dict:
         """Places without edits must match the source in picture and sound, and stay in sync."""
@@ -250,8 +287,8 @@ class _Verifier:
         free = [r for r in subtract([(0.0, self.src_frames.end)], busy) if r[1] - r[0] > 1.6]
         points = _pick([float(t) for a, b in free for t in np.arange(a + 0.8, b - 0.79, max(1.0, (b - a) / 6))], 14)
         problems, lags = [], []
-        for t in points:
-            pair = self.pictures(self.src_frames.index_shown_at(t))
+        requests = [(self.src_frames.index_shown_at(t), t) for t in points]
+        for _, t, pair in self._pairs(requests):
             if pair is None or _difference(*pair) > 6.0:
                 problems.append(f"The picture at {clock(t)} differs from the source")
             for track, k in self.kept_tracks():
@@ -262,8 +299,8 @@ class _Verifier:
             problems.append(f"Sound is off by up to {max(lags, key=abs) * 1000:.0f} ms")
         return _check("untouched_parts", problems, f"{len(points)} unedited places compared", max_sync_error_ms=round(1000 * max(map(abs, lags), default=0.0), 1))
 
-    def _segment(self, track: int, k: int, a: float, b: float) -> tuple[np.ndarray, np.ndarray] | None:
-        t = self.plan.timeline.to_output(a)
+    def _segment(self, track: int, k: int, a: float, b: float, output: float | None = None) -> tuple[np.ndarray, np.ndarray] | None:
+        t = self.plan.timeline.to_output(a) if output is None else output
         if t is None:
             return None
         x = np.asarray(self.sound("source", track)[round(a * SR) : round(b * SR)], np.float32)
@@ -271,9 +308,9 @@ class _Verifier:
         y = np.asarray(self.sound("output", k)[max(0, round(t * SR)) : round(t * SR) + len(x)], np.float32)
         return (x, y) if len(x) == len(y) and len(x) > SR // 50 else None
 
-    def _similar(self, track: int, k: int, a: float, b: float) -> float | None:
+    def _similar(self, track: int, k: int, a: float, b: float, output: float) -> float | None:
         """Largest normalised correlation within ±15 ms: 1 means the original sound is still there."""
-        pair = self._segment(track, k, a, b)
+        pair = self._segment(track, k, a, b, output)
         if pair is None or float(np.abs(pair[0]).max()) < 150:
             return None
         x, y = (v - v.mean() for v in pair)
@@ -313,6 +350,48 @@ class _Verifier:
             if late:
                 problems.append(f"{f.source}: {len(late)} cue(s) after the end of the video")
         return _check("subtitles", problems, f"{len(files)} track(s) read again")
+
+    def audit(self, suite: Suite | None, budget: int) -> dict:
+        """A separate sample of actual output pixels, independent of proposals and cached scores."""
+        name = "sample_audit"
+        if not suite or not suite.levels:
+            return _skip(name, "not_run", "Sample audit requires the local nsfw-levels model")
+        if not 1 <= budget <= 1000:
+            raise ValueError("Expected 1 to 1000 audit samples")
+        # Offset each stratum from its midpoint to avoid a regular scan on whole seconds.
+        frames, shift = self.out_frames, self.shift
+        start = frames.time(0)
+        targets = [frames.index_shown_at(start + (i + 0.37) * (frames.end - start) / budget) for i in range(budget)]
+        indices = sorted(set(targets))
+        size = fit(self.out, 640)
+        unsure, observations = [], []
+        for offset in range(0, len(indices), 4):
+            batch = indices[offset : offset + 4]
+            pictures = []
+            for f in batch:
+                picture = _frames(self.out, frames, [f], size, rgb=True).get(f)
+                if picture is None:
+                    unsure.append(f"Could not decode output at {clock(frames.time(f))}")
+                else:
+                    pictures.append((f, picture))
+            scores = suite.levels.scores([pic for _, pic in pictures]) if pictures else []
+            if len(scores) != len(pictures):
+                unsure.append("Incomplete model response")
+            for (f, _), row in zip(pictures, scores):
+                t = frames.time(f)
+                src = self.plan.timeline.to_source(max(0.0, t - shift))
+                medium, high = row.get("medium"), row.get("high")
+                if not all(isinstance(v, (int, float, np.number)) and 0 <= v <= 1 for v in (medium, high)):
+                    unsure.append(f"Invalid model score at output {clock(t)}")
+                    continue
+                score = float(medium) + float(high)
+                observations.append({"output": t, "source": src, "medium": float(medium), "high": float(high)})
+                if score >= 0.5:
+                    where = clock(src) if src is not None else "story card"
+                    unsure.append(f"Possible residual nudity at output {clock(t)} (source {where}, model score {score:.2f})")
+            self.progress("audit", (offset + len(batch)) / len(indices), "independent output samples")
+        return _check(name, [], f"{len(observations)} distinct output frames checked outside the proposal pipeline",
+                      unsure=unsure, model=suite.levels.id, observations=observations)
 
     def _reuse(self, suite: Suite, rate: float) -> dict:
         """How to look at the output without scoring the same picture twice: the frames that also were looked at in the source,
@@ -361,8 +440,17 @@ class _Verifier:
             return _skip(name, "not_run", "No picture model was used. purecut doctor shows what is missing")
         self.progress("verify", 0.5, "looking at the output again")
         reuse = {} if fresh else self._reuse(suite, rate)
-        seen = scan(self.out, self.out_frames, self.out_ws, suite.frame_models, rate, self.progress, **reuse)
-        samples = visual.confirmed(self.out, self.out_ws, seen, suite, self.progress, **({"known": self._known_looks} if reuse else {}))
+        if fresh:
+            # A prior verification can have populated both levels of the output cache,
+            # including scores copied from the source. Keep those files intact.
+            with TemporaryDirectory(dir=self.out_ws.dir) as folder:
+                scratch = Workspace(self.out, folder)
+                self.out_frames.save(scratch._frames_path())
+                seen = scan(self.out, self.out_frames, scratch, suite.frame_models, rate, self.progress)
+                samples = visual.confirmed(self.out, scratch, seen, suite, self.progress)
+        else:
+            seen = scan(self.out, self.out_frames, self.out_ws, suite.frame_models, rate, self.progress, **reuse)
+            samples = visual.confirmed(self.out, self.out_ws, seen, suite, self.progress, **({"known": self._known_looks} if reuse else {}))
         decided = {}
         for d in self.edl["decisions"]:
             if d["status"] in ("rejected", "pending"):
@@ -498,11 +586,40 @@ def clock(t: float) -> str:
     return f"{int(t // 3600)}:{int(t // 60 % 60):02d}:{t % 60:05.2f}"
 
 
+def _groups(requests):
+    """Bound both decode distance and memory, including very long shots."""
+    batch = []
+    for f, op in requests:
+        if batch and (len(batch) >= 24 or f - batch[-1][0] > 48 or f - batch[0][0] > 192):
+            yield batch
+            batch = []
+        batch.append((f, op))
+    if batch:
+        yield batch
+
+
+def _frames(info, table: FrameTable, indices: list[int], size: tuple[int, int], *, rgb=False) -> dict[int, np.ndarray]:
+    """Read exact indices, with no frame-rate conversion. Fall back if a batch is incomplete."""
+    if not indices:
+        return {}
+    indices = sorted(set(indices))
+    first = indices[0]
+    begin = table.begin(first)
+    select = "+".join(f"eq(n,{i - first})" for i in indices)
+    w, h = size
+    fmt, shape = ("rgb24", (h, w, 3)) if rgb else ("gray", (h, w))
+    graph = f"{begin.take(indices[-1] - first + 1, exact=False)},select='{select}',scale={w}:{h}:flags=area,format={fmt}"
+    raw = run(ffmpeg_base() + [*begin.seek, "-i", info.path, "-map", f"0:{info.video.index}", "-frames:v", str(len(indices)),
+                               "-an", "-sn", "-vf", graph, "-fps_mode", "passthrough", "-f", "rawvideo", "pipe:1"], binary=True).stdout
+    if len(raw) != len(indices) * np.prod(shape):
+        if len(indices) == 1:
+            return {}
+        return {i: frame for i in indices for frame in _frames(info, table, [i], size, rgb=rgb).values()}
+    return dict(zip(indices, np.frombuffer(raw, np.uint8).reshape(len(indices), *shape)))
+
+
 def _frame(info: MediaInfo, table: FrameTable, f: int, size: tuple[int, int]) -> np.ndarray | None:
-    begin = table.begin(f)
-    raw = run(ffmpeg_base() + [*begin.seek, "-i", info.path, "-map", f"0:{info.video.index}", "-frames:v", "1", "-an", "-sn",
-                               "-vf", f"{begin.take(1)},scale={size[0]}:{size[1]}:flags=area,format=gray", "-f", "rawvideo", "pipe:1"], binary=True).stdout  # fmt: skip
-    return np.frombuffer(raw, np.uint8).reshape(size[1], size[0]) if len(raw) == size[0] * size[1] else None
+    return _frames(info, table, [f], size).get(f)
 
 
 def _difference(a: np.ndarray, b: np.ndarray) -> float:

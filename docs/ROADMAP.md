@@ -13,6 +13,10 @@
 - Dolby Vision, HDR10+ and object-based sound do not survive an edit of that stream.
 - macOS, Linux and graphics chips are untested.
 
+## Session 01
+
+[Engineering measurements](sessions/session-01/SESSION_REPORT.md) cover grouped decoding, optional independent sampling, temporal evidence and audio verification. Real-world detection accuracy remains unmeasured.
+
 ## Next
 
 1. A labelled test set of freely licensed films, run through `purecut.evaluate` for every release.

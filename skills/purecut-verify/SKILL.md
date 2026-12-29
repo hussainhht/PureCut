@@ -22,6 +22,10 @@ Pictures that are the same as in the original keep the scores they have there; `
 | `subtitles` | No known profanity is left in any subtitle |
 | `second_look`, `second_listening` | The detectors were run again on the edited film. For nudity, only what no blur covers counts, because blurred skin still looks like skin to the model. Explicit scenes that are still in the copy are reported as a whole. English and Arabic are also heard by a second, different speech model; what only that one hears makes the result `uncertain`, not `fail` |
 
+Add `--audit-samples 40` for optional output sampling independent of earlier proposals.
+Report sample_audit uncertainty with output times. This uses the detailed nudity classifier and does not assess non-verbal audio.
+The CLI selects the latest matching render snapshot by path. Use `--edl FILE` for an explicit reference.
+
 ## Reading the result
 
 - `pass`: this check found nothing wrong. It is not a guarantee, and the report says so.
